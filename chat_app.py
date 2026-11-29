@@ -88,6 +88,39 @@ def find_drive_item(service, name: str, only_folder: bool = False):
             return files[0]
     return None
 
+_memory_cache = None
+
+def load_memories() -> list[str]:
+    global _memory_cache
+    if _memory_cache is not None:
+        return list(_memory_cache)
+    try:
+        service = get_drive_service()
+        item = find_drive_item(service, "agent_memory.json")
+        if item:
+            data = service.files().get_media(fileId=item["id"]).execute()
+            _memory_cache = json.loads(data.decode("utf-8"))
+            return list(_memory_cache)
+    except Exception:
+        pass
+    _memory_cache = []
+    return []
+
+def write_memories(memories: list[str]):
+    global _memory_cache
+    _memory_cache = list(memories)
+    service = get_drive_service()
+    item = find_drive_item(service, "agent_memory.json")
+    media = MediaIoBaseUpload(
+        io.BytesIO(json.dumps(memories, indent=2).encode("utf-8")),
+        mimetype="application/json",
+        resumable=True,
+    )
+    if item:
+        service.files().update(fileId=item["id"], media_body=media).execute()
+    else:
+        service.files().create(body={"name": "agent_memory.json"}, media_body=media).execute()
+
 def extract_text(name: str, raw_bytes: bytes) -> str:
     lower = name.lower()
     if lower.endswith(".pdf"):
@@ -151,6 +184,8 @@ def text_to_speech(text: str) -> io.BytesIO:
     fp.seek(0)
     return fp
 
+saved_memories = load_memories()
+
 with st.sidebar:
     st.header("📂 Upload Documents")
     uploaded_files = st.file_uploader(
@@ -174,6 +209,13 @@ with st.sidebar:
         st.session_state.docs = {}
         st.session_state.raw_files = {}
 
+    with st.expander(f"🧠 Saved Memories ({len(saved_memories)})"):
+        if saved_memories:
+            for m in saved_memories:
+                st.write(f"• {m}")
+        else:
+            st.caption("No saved memories yet. Tell me 'Remember that...'")
+
     st.header("⚙️ Controls")
     voice_reply = st.toggle("🔊 Speak AI replies aloud", value=True)
     allow_desktop = st.toggle("🖥️ Allow Desktop Control", value=True) if IS_WINDOWS else False
@@ -185,8 +227,32 @@ current_docs = dict(st.session_state.get("docs", {}))
 current_raw_files = dict(st.session_state.get("raw_files", {}))
 loaded_names = ", ".join(current_docs.keys()) if current_docs else "None"
 desktop_enabled = bool(allow_desktop)
+memory_text = "\n".join(f"- {m}" for m in saved_memories) if saved_memories else "None yet."
 
 model = ChatGoogleGenerativeAI(model="gemini-3.5-flash-lite", api_key=api_key)
+
+def save_memory(fact: str) -> str:
+    """Save an important fact, preference, or detail to permanent Google Drive memory so it is remembered across sessions and devices."""
+    try:
+        memories = load_memories()
+        if fact not in memories:
+            memories.append(fact)
+            write_memories(memories)
+        return f"Saved to permanent memory: '{fact}'"
+    except Exception as e:
+        return f"Could not save memory: {e}"
+
+def forget_memory(keyword: str) -> str:
+    """Remove any saved memory containing the given keyword from permanent memory."""
+    try:
+        memories = load_memories()
+        updated = [m for m in memories if keyword.lower() not in m.lower()]
+        if len(updated) == len(memories):
+            return f"No saved memory matched '{keyword}'."
+        write_memories(updated)
+        return f"Removed {len(memories) - len(updated)} memory item(s) matching '{keyword}'."
+    except Exception as e:
+        return f"Could not update memory: {e}"
 
 def get_weather(city: str) -> str:
     """Get real live weather for a given city."""
@@ -346,6 +412,8 @@ def delete_drive_item(item_name: str) -> str:
         return f"Delete error: {e}"
 
 tools = [
+    save_memory,
+    forget_memory,
     get_weather,
     get_current_time,
     web_search,
@@ -505,7 +573,10 @@ agent = create_agent(
     model=model,
     tools=tools,
     system_prompt=(
-        f"You are a helpful assistant. Currently uploaded sidebar files: {loaded_names}. "
+        f"You are a helpful assistant. Currently uploaded sidebar files: {loaded_names}.\n"
+        f"Permanent memories about the user:\n{memory_text}\n\n"
+        "Whenever the user asks you to remember something or shares an enduring personal/project detail, call save_memory. "
+        "If they ask you to forget something, call forget_memory. "
         "Whenever the user asks about uploaded files, always call read_uploaded_documents first. "
         "Use create_google_sheet, create_google_doc, and the Google Drive tools to manage Drive. "
         "On Windows, use the Desktop & virtual mouse tools when asked to open apps, open my computer/this pc, open Desktop items, or click on screen. "
