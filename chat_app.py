@@ -5,6 +5,7 @@ import json
 import os
 import re
 import subprocess
+import time
 import webbrowser
 from datetime import datetime
 import urllib.parse
@@ -29,6 +30,7 @@ from langchain.agents import create_agent
 
 IS_WINDOWS = os.name == "nt"
 pyautogui = None
+sync_playwright = None
 if IS_WINDOWS:
     try:
         import pyautogui as _pyautogui
@@ -36,6 +38,11 @@ if IS_WINDOWS:
         pyautogui = _pyautogui
     except Exception:
         pyautogui = None
+    try:
+        from playwright.sync_api import sync_playwright as _sync_playwright
+        sync_playwright = _sync_playwright
+    except Exception:
+        sync_playwright = None
 
 st.set_page_config(page_title="My Gemini AI Agent", page_icon="✨")
 st.title("My Gemini AI Agent")
@@ -251,7 +258,7 @@ with st.sidebar:
 
     st.header("⚙️ Controls")
     voice_reply = st.toggle("🔊 Speak AI replies aloud", value=True)
-    allow_desktop = st.toggle("🖥️ Allow Desktop Control", value=True) if IS_WINDOWS else False
+    allow_desktop = st.toggle("🖥️ Allow Desktop & Browser Control", value=True) if IS_WINDOWS else False
     if st.button("Clear Chat"):
         st.session_state.messages = []
         st.rerun()
@@ -590,6 +597,74 @@ if IS_WINDOWS:
 
     tools.extend([open_windows_app, open_website, list_desktop_files, open_desktop_item, create_desktop_folder])
 
+    if sync_playwright is not None:
+        def run_browser_task(start_url: str, goal: str) -> str:
+            """Open a visible automated browser, browse start_url, fill forms, select dropdowns, click buttons, and complete the given goal."""
+            if not desktop_enabled:
+                return "Desktop & Browser control is turned off in the sidebar."
+            if not start_url.startswith(("http://", "https://")):
+                start_url = "https://" + start_url
+            try:
+                with sync_playwright() as p:
+                    browser = p.chromium.launch(headless=False, slow_mo=350)
+                    page = browser.new_page()
+                    page.goto(start_url, timeout=30000)
+                    page.wait_for_load_state("domcontentloaded")
+                    summary = ""
+
+                    for _ in range(8):
+                        elements = page.evaluate("""() => {
+                            const els = Array.from(document.querySelectorAll('input, textarea, select, button, a'));
+                            return els.slice(0, 40).map((el, i) => {
+                                el.setAttribute('data-ai-id', i);
+                                const opts = el.tagName === 'SELECT' ? Array.from(el.options).map(o => o.text) : [];
+                                return {
+                                    id: i,
+                                    tag: el.tagName,
+                                    type: el.type || '',
+                                    name: el.name || el.id || '',
+                                    placeholder: el.placeholder || '',
+                                    text: (el.innerText || el.value || '').trim().slice(0, 60),
+                                    options: opts
+                                };
+                            });
+                        }""")
+                        shot_b64 = base64.b64encode(page.screenshot()).decode("utf-8")
+                        prompt_text = (
+                            f"Goal: {goal}\nCurrent URL: {page.url}\nInteractive elements:\n{json.dumps(elements)}\n\n"
+                            "Return ONLY valid JSON: either {\"done\": true, \"summary\": \"what happened and any extracted data\"} "
+                            "or {\"done\": false, \"actions\": [{\"action\": \"fill\"|\"select\"|\"click\", \"id\": 0, \"value\": \"...\"}]}"
+                        )
+                        msg = HumanMessage(content=[
+                            {"type": "text", "text": prompt_text},
+                            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{shot_b64}"}},
+                        ])
+                        raw_resp = model.invoke([msg]).text.strip()
+                        match = re.search(r"\{.*\}", raw_resp, re.S)
+                        if not match:
+                            break
+                        plan = json.loads(match.group(0))
+                        if plan.get("done"):
+                            summary = plan.get("summary", "Browser task completed.")
+                            break
+                        for act in plan.get("actions", []):
+                            loc = page.locator(f'[data-ai-id="{act["id"]}"]').first
+                            if act["action"] == "fill":
+                                loc.fill(str(act.get("value", "")))
+                            elif act["action"] == "select":
+                                loc.select_option(label=str(act.get("value", "")))
+                            elif act["action"] == "click":
+                                loc.click()
+                            time.sleep(0.4)
+                        time.sleep(1.0)
+                    page_text = page.inner_text("body")[:2000]
+                    browser.close()
+                    return summary or f"Completed browser steps. Final page text:\n{page_text}"
+            except Exception as e:
+                return f"Browser automation error: {e}"
+
+        tools.append(run_browser_task)
+
     if pyautogui is not None:
         def show_desktop() -> str:
             """Minimize all windows to show the Windows Desktop."""
@@ -677,7 +752,8 @@ agent = create_agent(
         "Whenever the user asks about uploaded files, always call read_uploaded_documents first. "
         "Use create_google_sheet (with merge_ranges, bold_rows, add_borders=True) to create formatted Google Sheets, "
         "use format_google_sheet to add borders and merges to existing Google Sheets, and use create_google_doc and Drive tools for Drive. "
-        "On Windows, use the Desktop & virtual mouse tools when asked to open apps, open my computer/this pc, open Desktop items, or click on screen. "
+        "On Windows, use run_browser_task to autonomously open websites, fill forms, click buttons, and extract data, "
+        "and use Desktop/mouse tools when asked to open apps or click on screen. "
         "Never claim you created, uploaded, opened, or clicked anything unless a tool actually returned a real result."
     ),
 )
