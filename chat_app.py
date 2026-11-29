@@ -1,5 +1,6 @@
 import base64
 import csv
+import hmac
 import io
 import json
 import os
@@ -46,13 +47,26 @@ if IS_WINDOWS:
         sync_playwright = None
 
 st.set_page_config(page_title="My Gemini AI Agent", page_icon="✨")
-st.title("My Gemini AI Agent")
 
 def get_secret(key: str, default: str = "") -> str:
     try:
         return st.secrets[key]
     except Exception:
         return os.environ.get(key, default)
+
+app_password = get_secret("APP_PASSWORD")
+if app_password and not st.session_state.get("authenticated", False):
+    st.title("🔒 My Gemini AI Agent")
+    pwd = st.text_input("Enter password to access your AI Agent:", type="password")
+    if st.button("Login"):
+        if hmac.compare_digest(pwd, app_password):
+            st.session_state["authenticated"] = True
+            st.rerun()
+        else:
+            st.error("Incorrect password. Please try again.")
+    st.stop()
+
+st.title("My Gemini AI Agent")
 
 api_key = get_secret("GOOGLE_API_KEY")
 if not api_key:
@@ -278,6 +292,9 @@ with st.sidebar:
     allow_desktop = st.toggle("🖥️ Allow Desktop & Browser Control", value=True) if IS_WINDOWS else False
     if st.button("Clear Chat"):
         st.session_state.messages = []
+        st.rerun()
+    if app_password and st.button("🔒 Lock App"):
+        st.session_state["authenticated"] = False
         st.rerun()
 
 current_docs = dict(st.session_state.get("docs", {}))
