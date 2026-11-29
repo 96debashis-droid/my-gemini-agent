@@ -149,6 +149,8 @@ def load_memories() -> list[str]:
     global _memory_cache
     if _memory_cache is not None:
         return list(_memory_cache)
+    if not os.path.exists(TOKEN_PATH) and not get_secret("GOOGLE_DRIVE_TOKEN"):
+        return []
     try:
         service = get_drive_service("main")
         item = find_drive_item(service, "agent_memory.json")
@@ -340,9 +342,8 @@ def read_uploaded_documents() -> str:
         return "No documents have been uploaded yet. Ask the user to upload files in the sidebar."
     return "\n\n".join(f"=== Document: {n} ===\n{c[:20000]}" for n, c in current_docs.items())[:60000]
 
-# --- Gmail Tools ---
 def read_emails(query: str = "in:inbox", max_results: int = 5, account: str = "main") -> str:
-    """Read recent emails from Gmail ('main' or 'second' account) matching a Gmail search query like 'is:unread', 'in:inbox', or 'from:someone'."""
+    """Read recent emails from Gmail ('main' or 'second' account) matching a Gmail search query like 'is:unread' or 'in:inbox'."""
     try:
         service = get_gmail_service(account)
         res = service.users().messages().list(userId="me", q=query, maxResults=max_results).execute()
@@ -354,11 +355,8 @@ def read_emails(query: str = "in:inbox", max_results: int = 5, account: str = "m
             detail = service.users().messages().get(userId="me", id=m["id"], format="metadata", metadataHeaders=["Subject", "From", "Date"]).execute()
             headers = {h["name"]: h["value"] for h in detail.get("payload", {}).get("headers", [])}
             out.append(
-                f"ID: {m['id']}\n"
-                f"From: {headers.get('From', '')}\n"
-                f"Date: {headers.get('Date', '')}\n"
-                f"Subject: {headers.get('Subject', '')}\n"
-                f"Snippet: {detail.get('snippet', '')}"
+                f"ID: {m['id']}\nFrom: {headers.get('From', '')}\nDate: {headers.get('Date', '')}\n"
+                f"Subject: {headers.get('Subject', '')}\nSnippet: {detail.get('snippet', '')}"
             )
         return "\n---\n".join(out)
     except Exception as e:
@@ -401,7 +399,6 @@ def trash_email(message_id: str, account: str = "main") -> str:
     except Exception as e:
         return f"Gmail trash error: {e}"
 
-# --- Google Drive & Sheets Tools ---
 def upload_to_google_drive(file_name_or_path: str, folder_name: str = "", account: str = "main") -> str:
     """Upload a file to Google Drive ('main' or 'second' account), optionally inside a specific folder."""
     try:
@@ -816,3 +813,70 @@ if IS_WINDOWS:
             if not desktop_enabled:
                 return "Desktop control is turned off in the sidebar."
             pyautogui.scroll(amount)
+            return f"Scrolled screen by {amount}."
+
+        tools.extend([show_desktop, take_desktop_screenshot, type_on_screen, find_and_click_on_screen, move_mouse, click_mouse, scroll_screen])
+
+agent = create_agent(
+    model=model,
+    tools=tools,
+    system_prompt=(
+        f"You are a helpful assistant. Currently uploaded sidebar files: {loaded_names}.\n"
+        f"Permanent memories about the user:\n{memory_text}\n\n"
+        "Whenever the user asks you to remember something or shares an enduring personal/project detail, call save_memory. "
+        "If they ask you to forget something, call forget_memory. "
+        "Whenever the user asks about uploaded files, always call read_uploaded_documents first. "
+        "All Gmail and Google Drive tools support account='main' (default) and account='second' (the user's second Google account). "
+        "Use read_emails, create_email_draft, send_email, and trash_email for Gmail management. "
+        "Use create_google_sheet, format_google_sheet, create_google_doc, and Drive tools for Drive. "
+        "On Windows, use run_browser_task to autonomously open websites, fill forms, click buttons, and extract data, "
+        "and use Desktop/mouse tools when asked to open apps or click on screen. "
+        "Never claim you created, uploaded, sent, opened, or clicked anything unless a tool actually returned a real result."
+    ),
+)
+
+if "messages" not in st.session_state:
+    st.session_state.messages = []
+if "last_audio_id" not in st.session_state:
+    st.session_state.last_audio_id = None
+
+for msg in st.session_state.messages:
+    with st.chat_message(msg["role"]):
+        st.write(msg["content"])
+
+audio_input = st.audio_input("🎤 Speak your question")
+text_prompt = st.chat_input("Or type your question here...")
+
+prompt = None
+if audio_input is not None:
+    audio_bytes = audio_input.getvalue()
+    audio_id = hash(audio_bytes)
+    if audio_id != st.session_state.last_audio_id:
+        st.session_state.last_audio_id = audio_id
+        try:
+            with st.spinner("Listening..."):
+                prompt = speech_to_text(audio_bytes)
+        except Exception:
+            st.warning("Could not understand the audio. Please try speaking clearly again.")
+elif text_prompt:
+    prompt = text_prompt
+
+if prompt:
+    st.session_state.messages.append({"role": "user", "content": prompt})
+    with st.chat_message("user"):
+        st.write(prompt)
+
+    with st.chat_message("assistant"):
+        with st.spinner("Thinking..."):
+            result = agent.invoke({"messages": st.session_state.messages})
+            reply = result["messages"][-1].text
+            st.write(reply)
+
+        if voice_reply and reply:
+            try:
+                audio_fp = text_to_speech(reply)
+                st.audio(audio_fp, format="audio/mp3", autoplay=True)
+            except Exception:
+                pass
+
+    st.session_state.messages.append({"role": "assistant", "content": reply})
