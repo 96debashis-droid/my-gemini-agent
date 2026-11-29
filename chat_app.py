@@ -1,4 +1,5 @@
 import base64
+import csv
 import io
 import json
 import os
@@ -10,6 +11,7 @@ import urllib.parse
 import xml.etree.ElementTree as ET
 import ezdxf
 import openpyxl
+from openpyxl.styles import Alignment, Border, Font, Side
 import requests
 import speech_recognition as sr
 import streamlit as st
@@ -87,6 +89,37 @@ def find_drive_item(service, name: str, only_folder: bool = False):
         if files:
             return files[0]
     return None
+
+def style_worksheet(ws, merge_ranges: str = "", bold_rows: str = "1,2,3,4,5", add_borders: bool = True):
+    thin = Side(border_style="thin", color="000000")
+    border = Border(left=thin, right=thin, top=thin, bottom=thin)
+    bold_set = {int(x.strip()) for x in bold_rows.split(",") if x.strip().isdigit()}
+
+    for r_idx, row in enumerate(ws.iter_rows(), start=1):
+        for cell in row:
+            cell.alignment = Alignment(wrap_text=True, vertical="center")
+            if add_borders and (cell.value is not None or r_idx in bold_set):
+                cell.border = border
+            if r_idx in bold_set:
+                cell.font = Font(bold=True)
+
+    if merge_ranges:
+        for rng in merge_ranges.split(","):
+            rng = rng.strip()
+            if ":" in rng:
+                ws.merge_cells(rng)
+                top_left = rng.split(":")[0]
+                ws[top_left].alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+    for col in ws.columns:
+        max_len = 0
+        col_letter = col[0].column_letter
+        for cell in col:
+            if cell.coordinate in ws.merged_cells:
+                continue
+            val = "" if cell.value is None else str(cell.value)
+            max_len = max(max_len, len(val))
+        ws.column_dimensions[col_letter].width = min(max(max_len + 4, 10), 45)
 
 _memory_cache = None
 
@@ -232,7 +265,7 @@ memory_text = "\n".join(f"- {m}" for m in saved_memories) if saved_memories else
 model = ChatGoogleGenerativeAI(model="gemini-3.5-flash-lite", api_key=api_key)
 
 def save_memory(fact: str) -> str:
-    """Save an important fact, preference, or detail to permanent Google Drive memory so it is remembered across sessions and devices."""
+    """Save an important fact, preference, or detail to permanent Google Drive memory."""
     try:
         memories = load_memories()
         if fact not in memories:
@@ -308,21 +341,84 @@ def upload_to_google_drive(file_name_or_path: str, folder_name: str = "") -> str
     except Exception as e:
         return f"Google Drive upload error: {e}"
 
-def create_google_sheet(title: str, rows_csv: str, folder_name: str = "") -> str:
-    """Create a real Google Sheet in Google Drive from CSV-formatted rows, optionally inside a folder."""
+def create_google_sheet(
+    title: str,
+    rows_csv: str,
+    folder_name: str = "",
+    merge_ranges: str = "",
+    bold_rows: str = "1,2,3,4,5",
+    add_borders: bool = True,
+) -> str:
+    """Create a formatted Google Sheet with borders, merged cells (e.g. 'A1:J1,A2:J2'), bold rows, and auto-sized columns."""
     try:
         service = get_drive_service()
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        for row in csv.reader(io.StringIO(rows_csv)):
+            parsed = []
+            for val in row:
+                v = val.strip()
+                if v.startswith("="):
+                    parsed.append(v)
+                else:
+                    try:
+                        parsed.append(int(v) if v.isdigit() else float(v))
+                    except Exception:
+                        parsed.append(val)
+            ws.append(parsed)
+
+        style_worksheet(ws, merge_ranges=merge_ranges, bold_rows=bold_rows, add_borders=add_borders)
+        xlsx_buf = io.BytesIO()
+        wb.save(xlsx_buf)
+        xlsx_buf.seek(0)
+
         metadata = {"name": title, "mimeType": "application/vnd.google-apps.spreadsheet"}
         if folder_name:
             folder = find_drive_item(service, folder_name, only_folder=True)
             if not folder:
                 return f"Folder '{folder_name}' not found in Google Drive."
             metadata["parents"] = [folder["id"]]
-        media = MediaIoBaseUpload(io.BytesIO(rows_csv.encode("utf-8")), mimetype="text/csv", resumable=True)
+
+        media = MediaIoBaseUpload(
+            xlsx_buf,
+            mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            resumable=True,
+        )
         sheet = service.files().create(body=metadata, media_body=media, fields="id, name, webViewLink").execute()
-        return f"Created Google Sheet '{sheet['name']}'! Open it here: {sheet.get('webViewLink')}"
+        return f"Created formatted Google Sheet '{sheet['name']}'! Open it here: {sheet.get('webViewLink')}"
     except Exception as e:
         return f"Create Google Sheet error: {e}"
+
+def format_google_sheet(
+    sheet_name: str,
+    merge_ranges: str = "",
+    bold_rows: str = "1,2,3,4,5",
+    add_borders: bool = True,
+) -> str:
+    """Apply borders, merged cells (e.g. 'A1:J1,A2:J2'), bold rows, and column widths to an existing Google Sheet."""
+    try:
+        service = get_drive_service()
+        item = find_drive_item(service, sheet_name)
+        if not item:
+            return f"Could not find Google Sheet '{sheet_name}'."
+        raw = service.files().export_media(
+            fileId=item["id"],
+            mimeType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        ).execute()
+        wb = openpyxl.load_workbook(io.BytesIO(raw))
+        style_worksheet(wb.active, merge_ranges=merge_ranges, bold_rows=bold_rows, add_borders=add_borders)
+        out = io.BytesIO()
+        wb.save(out)
+        out.seek(0)
+        media = MediaIoBaseUpload(
+            out,
+            mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            resumable=True,
+        )
+        updated = service.files().update(fileId=item["id"], media_body=media, fields="id, name, webViewLink").execute()
+        return f"Formatted '{updated['name']}' with borders and merges! Link: {updated.get('webViewLink')}"
+    except Exception as e:
+        return f"Format Google Sheet error: {e}"
 
 def create_google_doc(title: str, content_text: str, folder_name: str = "") -> str:
     """Create a real Google Doc in Google Drive from plain text, optionally inside a folder."""
@@ -420,6 +516,7 @@ tools = [
     read_uploaded_documents,
     upload_to_google_drive,
     create_google_sheet,
+    format_google_sheet,
     create_google_doc,
     list_google_drive_files,
     create_drive_folder,
@@ -578,7 +675,8 @@ agent = create_agent(
         "Whenever the user asks you to remember something or shares an enduring personal/project detail, call save_memory. "
         "If they ask you to forget something, call forget_memory. "
         "Whenever the user asks about uploaded files, always call read_uploaded_documents first. "
-        "Use create_google_sheet, create_google_doc, and the Google Drive tools to manage Drive. "
+        "Use create_google_sheet (with merge_ranges, bold_rows, add_borders=True) to create formatted Google Sheets, "
+        "use format_google_sheet to add borders and merges to existing Google Sheets, and use create_google_doc and Drive tools for Drive. "
         "On Windows, use the Desktop & virtual mouse tools when asked to open apps, open my computer/this pc, open Desktop items, or click on screen. "
         "Never claim you created, uploaded, opened, or clicked anything unless a tool actually returned a real result."
     ),
