@@ -46,7 +46,42 @@ if IS_WINDOWS:
     except Exception:
         sync_playwright = None
 
-st.set_page_config(page_title="Deba", page_icon="✨")
+st.set_page_config(page_title="DEBA'AI AGENT", page_icon="✨")
+
+st.markdown(
+    """
+    <style>
+    .stApp {
+        background: linear-gradient(135deg, #0f172a 0%, #1e1b4b 50%, #0f172a 100%);
+        color: #f8fafc;
+    }
+    section[data-testid="stSidebar"] {
+        background: #111827;
+    }
+    .agent-header {
+        background: linear-gradient(90deg, #2563eb, #7c3aed);
+        padding: 18px 24px;
+        border-radius: 16px;
+        margin-bottom: 18px;
+        color: white;
+    }
+    .agent-header h1 {
+        margin: 0;
+        font-size: 28px;
+    }
+    .agent-header p {
+        margin: 4px 0 0 0;
+        opacity: 0.9;
+        font-size: 14px;
+    }
+    </style>
+    <div class="agent-header">
+        <h1>✨ DEBA'S AI AGENT</h1>
+        <p>Personal AI Assistant • Drive • Gmail • Documents • Automation</p>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
 
 def get_secret(key: str, default: str = "") -> str:
     try:
@@ -56,7 +91,6 @@ def get_secret(key: str, default: str = "") -> str:
 
 app_password = get_secret("APP_PASSWORD")
 if app_password and not st.session_state.get("authenticated", False):
-    st.title("🔒 Deba")
     pwd = st.text_input("Enter password to access your AI Agent:", type="password")
     if st.button("Login"):
         if hmac.compare_digest(pwd, app_password):
@@ -65,8 +99,6 @@ if app_password and not st.session_state.get("authenticated", False):
         else:
             st.error("Incorrect password. Please try again.")
     st.stop()
-
-st.title("Deba")
 
 api_key = get_secret("GOOGLE_API_KEY")
 if not api_key:
