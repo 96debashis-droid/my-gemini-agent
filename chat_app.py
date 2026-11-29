@@ -1,7 +1,10 @@
+import base64
 import io
 import json
 import os
 import re
+import subprocess
+import webbrowser
 from datetime import datetime
 import urllib.parse
 import xml.etree.ElementTree as ET
@@ -15,11 +18,22 @@ from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
 from googleapiclient.discovery import build
-from googleapiclient.http import MediaIoBaseUpload
+from googleapiclient.http import MediaFileUpload, MediaIoBaseUpload
 from gtts import gTTS
 from pypdf import PdfReader
+from langchain_core.messages import HumanMessage
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain.agents import create_agent
+
+IS_WINDOWS = os.name == "nt"
+pyautogui = None
+if IS_WINDOWS:
+    try:
+        import pyautogui as _pyautogui
+        _pyautogui.FAILSAFE = True
+        pyautogui = _pyautogui
+    except Exception:
+        pyautogui = None
 
 st.set_page_config(page_title="My Gemini AI Agent", page_icon="✨")
 st.title("My Gemini AI Agent")
@@ -36,6 +50,7 @@ if not api_key:
     st.stop()
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DESKTOP_DIR = os.path.join(os.path.expanduser("~"), "Desktop")
 TOKEN_PATH = os.path.join(BASE_DIR, "token.json")
 CRED_PATH = os.path.join(BASE_DIR, "credentials.json")
 if not os.path.exists(CRED_PATH) and os.path.exists(CRED_PATH + ".json"):
@@ -159,8 +174,9 @@ with st.sidebar:
         st.session_state.docs = {}
         st.session_state.raw_files = {}
 
-    st.header("🔊 Voice Settings")
-    voice_reply = st.toggle("Speak AI replies aloud", value=True)
+    st.header("⚙️ Controls")
+    voice_reply = st.toggle("🔊 Speak AI replies aloud", value=True)
+    allow_desktop = st.toggle("🖥️ Allow Desktop Control", value=True) if IS_WINDOWS else False
     if st.button("Clear Chat"):
         st.session_state.messages = []
         st.rerun()
@@ -168,6 +184,7 @@ with st.sidebar:
 current_docs = dict(st.session_state.get("docs", {}))
 current_raw_files = dict(st.session_state.get("raw_files", {}))
 loaded_names = ", ".join(current_docs.keys()) if current_docs else "None"
+desktop_enabled = bool(allow_desktop)
 
 model = ChatGoogleGenerativeAI(model="gemini-3.5-flash-lite", api_key=api_key)
 
@@ -202,15 +219,19 @@ def read_uploaded_documents() -> str:
         return "No documents have been uploaded yet. Ask the user to upload files in the sidebar."
     return "\n\n".join(f"=== Document: {n} ===\n{c[:20000]}" for n, c in current_docs.items())[:60000]
 
-def upload_to_google_drive(file_name: str, folder_name: str = "") -> str:
-    """Upload a sidebar-uploaded file to Google Drive, optionally inside a specific folder."""
+def upload_to_google_drive(file_name_or_path: str, folder_name: str = "") -> str:
+    """Upload a sidebar-uploaded file or local computer file path to Google Drive, optionally inside a specific folder."""
     try:
         service = get_drive_service()
-        matched_name = next((n for n in current_raw_files if file_name.lower() in n.lower()), None)
-        if not matched_name:
-            return f"File '{file_name}' not found in uploaded sidebar files."
-        media = MediaIoBaseUpload(io.BytesIO(current_raw_files[matched_name]), mimetype="application/octet-stream", resumable=True)
-        metadata = {"name": matched_name}
+        matched_name = next((n for n in current_raw_files if file_name_or_path.lower() in n.lower()), None)
+        if matched_name:
+            media = MediaIoBaseUpload(io.BytesIO(current_raw_files[matched_name]), mimetype="application/octet-stream", resumable=True)
+            metadata = {"name": matched_name}
+        elif IS_WINDOWS and os.path.exists(file_name_or_path):
+            media = MediaFileUpload(file_name_or_path, resumable=True)
+            metadata = {"name": os.path.basename(file_name_or_path)}
+        else:
+            return f"File '{file_name_or_path}' not found."
         if folder_name:
             folder = find_drive_item(service, folder_name, only_folder=True)
             if not folder:
@@ -324,27 +345,171 @@ def delete_drive_item(item_name: str) -> str:
     except Exception as e:
         return f"Delete error: {e}"
 
+tools = [
+    get_weather,
+    get_current_time,
+    web_search,
+    read_uploaded_documents,
+    upload_to_google_drive,
+    create_google_sheet,
+    create_google_doc,
+    list_google_drive_files,
+    create_drive_folder,
+    rename_drive_item,
+    move_drive_item,
+    delete_drive_item,
+]
+
+if IS_WINDOWS:
+    def open_windows_app(app_name: str) -> str:
+        """Open a Windows app or window such as notepad, calculator, paint, explorer, my computer, this pc, chrome, edge, word, excel, or cmd."""
+        if not desktop_enabled:
+            return "Desktop control is turned off in the sidebar."
+        apps = {
+            "notepad": "notepad.exe",
+            "calculator": "calc.exe",
+            "calc": "calc.exe",
+            "paint": "mspaint.exe",
+            "explorer": "explorer.exe",
+            "file explorer": "explorer.exe",
+            "my computer": "explorer.exe",
+            "this pc": "explorer.exe",
+            "cmd": "cmd.exe",
+            "chrome": "chrome",
+            "edge": "msedge",
+            "word": "winword",
+            "excel": "excel",
+        }
+        cmd = apps.get(app_name.strip().lower())
+        if not cmd:
+            return f"App '{app_name}' is not in the quick-launch list: {', '.join(apps.keys())}."
+        try:
+            subprocess.Popen(["cmd", "/c", "start", "", cmd], shell=False)
+            return f"Opened {app_name} on your Windows desktop."
+        except Exception as e:
+            return f"Could not open {app_name}: {e}"
+
+    def open_website(url: str) -> str:
+        """Open a website URL in the default Windows web browser."""
+        if not desktop_enabled:
+            return "Desktop control is turned off in the sidebar."
+        if not url.startswith(("http://", "https://")):
+            url = "https://" + url
+        webbrowser.open(url)
+        return f"Opened {url} in your browser."
+
+    def list_desktop_files() -> str:
+        """List all files and folders currently on the Windows Desktop."""
+        if not desktop_enabled:
+            return "Desktop control is turned off in the sidebar."
+        items = os.listdir(DESKTOP_DIR)
+        return "\n".join(f"- {item}" for item in items) if items else "Your Desktop is empty."
+
+    def open_desktop_item(name: str) -> str:
+        """Open a folder or file located on the Windows Desktop by partial or full name."""
+        if not desktop_enabled:
+            return "Desktop control is turned off in the sidebar."
+        for item in os.listdir(DESKTOP_DIR):
+            if name.lower() in item.lower():
+                os.startfile(os.path.join(DESKTOP_DIR, item))
+                return f"Opened '{item}' from your Desktop."
+        return f"Could not find '{name}' on your Desktop."
+
+    def create_desktop_folder(folder_name: str) -> str:
+        """Create a new folder on the Windows Desktop."""
+        if not desktop_enabled:
+            return "Desktop control is turned off in the sidebar."
+        path = os.path.join(DESKTOP_DIR, os.path.basename(folder_name))
+        os.makedirs(path, exist_ok=True)
+        return f"Created folder on Desktop: {path}"
+
+    tools.extend([open_windows_app, open_website, list_desktop_files, open_desktop_item, create_desktop_folder])
+
+    if pyautogui is not None:
+        def show_desktop() -> str:
+            """Minimize all windows to show the Windows Desktop."""
+            if not desktop_enabled:
+                return "Desktop control is turned off in the sidebar."
+            pyautogui.hotkey("win", "d")
+            return "Minimized windows to show your Desktop."
+
+        def take_desktop_screenshot() -> str:
+            """Take a screenshot of the Windows Desktop and save it to the Desktop."""
+            if not desktop_enabled:
+                return "Desktop control is turned off in the sidebar."
+            filename = f"screenshot_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png"
+            path = os.path.join(DESKTOP_DIR, filename)
+            pyautogui.screenshot(path)
+            return f"Saved screenshot to {path}"
+
+        def type_on_screen(text: str) -> str:
+            """Type text into whatever window is currently active on the Windows Desktop."""
+            if not desktop_enabled:
+                return "Desktop control is turned off in the sidebar."
+            pyautogui.write(text, interval=0.03)
+            return f"Typed '{text}' on screen."
+
+        def find_and_click_on_screen(target_description: str, clicks: int = 1) -> str:
+            """Look at the screen, move the virtual mouse pointer to the described item, and click it (clicks=2 for Desktop icons)."""
+            if not desktop_enabled:
+                return "Desktop control is turned off in the sidebar."
+            w, h = pyautogui.size()
+            buf = io.BytesIO()
+            pyautogui.screenshot().save(buf, format="PNG")
+            b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
+            vision_msg = HumanMessage(
+                content=[
+                    {"type": "text", "text": f"Look at this {w}x{h} Windows screenshot. Find '{target_description}'. Reply ONLY with x,y pixel coordinates (0..{w}, 0..{h}) or NOT_FOUND."},
+                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
+                ]
+            )
+            resp = model.invoke([vision_msg]).text.strip()
+            if "NOT_FOUND" in resp:
+                return f"Could not see '{target_description}' on the screen."
+            nums = re.findall(r"\d+", resp)
+            if len(nums) < 2:
+                return f"Could not determine coordinates from: {resp}"
+            x, y = max(5, min(w - 5, int(nums[0]))), max(5, min(h - 5, int(nums[1])))
+            pyautogui.moveTo(x, y, duration=0.6)
+            pyautogui.click(clicks=clicks)
+            return f"Moved virtual mouse pointer to ({x}, {y}) and clicked {clicks} time(s) on '{target_description}'."
+
+        def move_mouse(x: int, y: int) -> str:
+            """Smoothly move the virtual mouse pointer to screen coordinates (x, y)."""
+            if not desktop_enabled:
+                return "Desktop control is turned off in the sidebar."
+            w, h = pyautogui.size()
+            pyautogui.moveTo(max(5, min(w - 5, x)), max(5, min(h - 5, y)), duration=0.6)
+            return f"Moved virtual mouse pointer to ({x}, {y})."
+
+        def click_mouse(x: int, y: int, button: str = "left", clicks: int = 1) -> str:
+            """Move the virtual mouse pointer to (x, y) and click."""
+            if not desktop_enabled:
+                return "Desktop control is turned off in the sidebar."
+            w, h = pyautogui.size()
+            x, y = max(5, min(w - 5, x)), max(5, min(h - 5, y))
+            pyautogui.moveTo(x, y, duration=0.4)
+            pyautogui.click(x=x, y=y, clicks=clicks, button=button)
+            return f"Clicked {button} button {clicks} time(s) at ({x}, {y})."
+
+        def scroll_screen(amount: int) -> str:
+            """Scroll the screen up (positive) or down (negative)."""
+            if not desktop_enabled:
+                return "Desktop control is turned off in the sidebar."
+            pyautogui.scroll(amount)
+            return f"Scrolled screen by {amount}."
+
+        tools.extend([show_desktop, take_desktop_screenshot, type_on_screen, find_and_click_on_screen, move_mouse, click_mouse, scroll_screen])
+
 agent = create_agent(
     model=model,
-    tools=[
-        get_weather,
-        get_current_time,
-        web_search,
-        read_uploaded_documents,
-        upload_to_google_drive,
-        create_google_sheet,
-        create_google_doc,
-        list_google_drive_files,
-        create_drive_folder,
-        rename_drive_item,
-        move_drive_item,
-        delete_drive_item,
-    ],
+    tools=tools,
     system_prompt=(
         f"You are a helpful assistant. Currently uploaded sidebar files: {loaded_names}. "
         "Whenever the user asks about uploaded files, always call read_uploaded_documents first. "
         "Use create_google_sheet, create_google_doc, and the Google Drive tools to manage Drive. "
-        "Never claim you created, uploaded, or modified a file unless a tool actually returned a real result."
+        "On Windows, use the Desktop & virtual mouse tools when asked to open apps, open my computer/this pc, open Desktop items, or click on screen. "
+        "Never claim you created, uploaded, opened, or clicked anything unless a tool actually returned a real result."
     ),
 )
 
