@@ -58,6 +58,13 @@ st.markdown(
     section[data-testid="stSidebar"] {
         background: #111827;
     }
+    section[data-testid="stSidebar"] h2,
+    section[data-testid="stSidebar"] h3,
+    section[data-testid="stSidebar"] label,
+    section[data-testid="stSidebar"] .stMarkdown p,
+    section[data-testid="stSidebar"] summary span {
+        color: #f8fafc !important;
+    }
     .agent-header {
         background: linear-gradient(90deg, #2563eb, #7c3aed);
         padding: 18px 24px;
@@ -65,22 +72,19 @@ st.markdown(
         margin-bottom: 18px;
         color: white;
     }
-    .agent-header h1 {
-        margin: 0;
-        font-size: 28px;
-    }
-    .agent-header p {
-        margin: 4px 0 0 0;
-        opacity: 0.9;
-        font-size: 14px;
-    }
+    .agent-header h1 { margin: 0; font-size: 28px; }
+    .agent-header p { margin: 4px 0 0 0; opacity: 0.9; font-size: 14px; }
     </style>
+    """,
+    unsafe_allow_html=True,
+)
+st.html(
+    """
     <div class="agent-header">
         <h1>✨ DEBA'S AI AGENT</h1>
         <p>Personal AI Assistant • Drive • Gmail • Documents • Automation</p>
     </div>
-    """,
-    unsafe_allow_html=True,
+    """
 )
 
 def get_secret(key: str, default: str = "") -> str:
