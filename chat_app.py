@@ -861,22 +861,18 @@ for msg in st.session_state.messages:
     with st.chat_message(msg["role"]):
         st.write(msg["content"])
 
-audio_input = st.audio_input("🎤 Speak your question")
-text_prompt = st.chat_input("Or type your question here...")
+user_input = st.chat_input("Ask me anything...", accept_audio=True)
 
 prompt = None
-if audio_input is not None:
-    audio_bytes = audio_input.getvalue()
-    audio_id = hash(audio_bytes)
-    if audio_id != st.session_state.last_audio_id:
-        st.session_state.last_audio_id = audio_id
+if user_input:
+    if user_input.audio:
         try:
             with st.spinner("Listening..."):
-                prompt = speech_to_text(audio_bytes)
+                prompt = speech_to_text(user_input.audio.getvalue())
         except Exception:
             st.warning("Could not understand the audio. Please try speaking clearly again.")
-elif text_prompt:
-    prompt = text_prompt
+    elif user_input.text:
+        prompt = user_input.text
 
 if prompt:
     st.session_state.messages.append({"role": "user", "content": prompt})
