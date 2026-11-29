@@ -66,13 +66,17 @@ if not os.path.exists(CRED_PATH) and os.path.exists(CRED_PATH + ".json"):
     CRED_PATH = CRED_PATH + ".json"
 SCOPES = ["https://www.googleapis.com/auth/drive"]
 
-def get_drive_service():
+def get_drive_service(account: str = "main"):
+    acct = "second" if account.strip().lower() in ("second", "2", "work", "other", "account2") else "main"
+    token_file = os.path.join(BASE_DIR, "token_second.json") if acct == "second" else TOKEN_PATH
+    secret_key = "GOOGLE_DRIVE_TOKEN_SECOND" if acct == "second" else "GOOGLE_DRIVE_TOKEN"
+
     creds = None
-    token_secret = get_secret("GOOGLE_DRIVE_TOKEN")
+    token_secret = get_secret(secret_key)
     if token_secret:
         creds = Credentials.from_authorized_user_info(json.loads(token_secret), SCOPES)
-    elif os.path.exists(TOKEN_PATH):
-        creds = Credentials.from_authorized_user_file(TOKEN_PATH, SCOPES)
+    elif os.path.exists(token_file):
+        creds = Credentials.from_authorized_user_file(token_file, SCOPES)
 
     if not creds or not creds.valid:
         if creds and creds.expired and creds.refresh_token:
@@ -80,10 +84,10 @@ def get_drive_service():
         elif os.path.exists(CRED_PATH):
             flow = InstalledAppFlow.from_client_secrets_file(CRED_PATH, SCOPES)
             creds = flow.run_local_server(port=0)
-            with open(TOKEN_PATH, "w") as token:
+            with open(token_file, "w") as token:
                 token.write(creds.to_json())
         else:
-            raise RuntimeError("Google Drive token not configured in Secrets.")
+            raise RuntimeError(f"{secret_key} is not configured in Secrets.")
     return build("drive", "v3", credentials=creds)
 
 def find_drive_item(service, name: str, only_folder: bool = False):
@@ -135,7 +139,7 @@ def load_memories() -> list[str]:
     if _memory_cache is not None:
         return list(_memory_cache)
     try:
-        service = get_drive_service()
+        service = get_drive_service("main")
         item = find_drive_item(service, "agent_memory.json")
         if item:
             data = service.files().get_media(fileId=item["id"]).execute()
@@ -149,7 +153,7 @@ def load_memories() -> list[str]:
 def write_memories(memories: list[str]):
     global _memory_cache
     _memory_cache = list(memories)
-    service = get_drive_service()
+    service = get_drive_service("main")
     item = find_drive_item(service, "agent_memory.json")
     media = MediaIoBaseUpload(
         io.BytesIO(json.dumps(memories, indent=2).encode("utf-8")),
@@ -325,10 +329,10 @@ def read_uploaded_documents() -> str:
         return "No documents have been uploaded yet. Ask the user to upload files in the sidebar."
     return "\n\n".join(f"=== Document: {n} ===\n{c[:20000]}" for n, c in current_docs.items())[:60000]
 
-def upload_to_google_drive(file_name_or_path: str, folder_name: str = "") -> str:
-    """Upload a sidebar-uploaded file or local computer file path to Google Drive, optionally inside a specific folder."""
+def upload_to_google_drive(file_name_or_path: str, folder_name: str = "", account: str = "main") -> str:
+    """Upload a file to Google Drive ('main' or 'second' account), optionally inside a specific folder."""
     try:
-        service = get_drive_service()
+        service = get_drive_service(account)
         matched_name = next((n for n in current_raw_files if file_name_or_path.lower() in n.lower()), None)
         if matched_name:
             media = MediaIoBaseUpload(io.BytesIO(current_raw_files[matched_name]), mimetype="application/octet-stream", resumable=True)
@@ -341,10 +345,10 @@ def upload_to_google_drive(file_name_or_path: str, folder_name: str = "") -> str
         if folder_name:
             folder = find_drive_item(service, folder_name, only_folder=True)
             if not folder:
-                return f"Folder '{folder_name}' not found in Google Drive."
+                return f"Folder '{folder_name}' not found in {account} Google Drive."
             metadata["parents"] = [folder["id"]]
         uploaded = service.files().create(body=metadata, media_body=media, fields="id, name, webViewLink").execute()
-        return f"Uploaded '{uploaded['name']}' to Google Drive! Link: {uploaded.get('webViewLink')}"
+        return f"Uploaded '{uploaded['name']}' to {account} Google Drive! Link: {uploaded.get('webViewLink')}"
     except Exception as e:
         return f"Google Drive upload error: {e}"
 
@@ -355,10 +359,11 @@ def create_google_sheet(
     merge_ranges: str = "",
     bold_rows: str = "1,2,3,4,5",
     add_borders: bool = True,
+    account: str = "main",
 ) -> str:
-    """Create a formatted Google Sheet with borders, merged cells (e.g. 'A1:J1,A2:J2'), bold rows, and auto-sized columns."""
+    """Create a formatted Google Sheet with borders, merged cells, and bold rows in 'main' or 'second' Google Drive."""
     try:
-        service = get_drive_service()
+        service = get_drive_service(account)
         wb = openpyxl.Workbook()
         ws = wb.active
         for row in csv.reader(io.StringIO(rows_csv)):
@@ -383,7 +388,7 @@ def create_google_sheet(
         if folder_name:
             folder = find_drive_item(service, folder_name, only_folder=True)
             if not folder:
-                return f"Folder '{folder_name}' not found in Google Drive."
+                return f"Folder '{folder_name}' not found in {account} Google Drive."
             metadata["parents"] = [folder["id"]]
 
         media = MediaIoBaseUpload(
@@ -392,7 +397,7 @@ def create_google_sheet(
             resumable=True,
         )
         sheet = service.files().create(body=metadata, media_body=media, fields="id, name, webViewLink").execute()
-        return f"Created formatted Google Sheet '{sheet['name']}'! Open it here: {sheet.get('webViewLink')}"
+        return f"Created formatted Google Sheet '{sheet['name']}' in {account} Drive! Open it here: {sheet.get('webViewLink')}"
     except Exception as e:
         return f"Create Google Sheet error: {e}"
 
@@ -401,13 +406,14 @@ def format_google_sheet(
     merge_ranges: str = "",
     bold_rows: str = "1,2,3,4,5",
     add_borders: bool = True,
+    account: str = "main",
 ) -> str:
-    """Apply borders, merged cells (e.g. 'A1:J1,A2:J2'), bold rows, and column widths to an existing Google Sheet."""
+    """Apply borders, merged cells, bold rows, and column widths to an existing Google Sheet in 'main' or 'second' Drive."""
     try:
-        service = get_drive_service()
+        service = get_drive_service(account)
         item = find_drive_item(service, sheet_name)
         if not item:
-            return f"Could not find Google Sheet '{sheet_name}'."
+            return f"Could not find Google Sheet '{sheet_name}' in {account} Drive."
         raw = service.files().export_media(
             fileId=item["id"],
             mimeType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -423,35 +429,35 @@ def format_google_sheet(
             resumable=True,
         )
         updated = service.files().update(fileId=item["id"], media_body=media, fields="id, name, webViewLink").execute()
-        return f"Formatted '{updated['name']}' with borders and merges! Link: {updated.get('webViewLink')}"
+        return f"Formatted '{updated['name']}'! Link: {updated.get('webViewLink')}"
     except Exception as e:
         return f"Format Google Sheet error: {e}"
 
-def create_google_doc(title: str, content_text: str, folder_name: str = "") -> str:
-    """Create a real Google Doc in Google Drive from plain text, optionally inside a folder."""
+def create_google_doc(title: str, content_text: str, folder_name: str = "", account: str = "main") -> str:
+    """Create a real Google Doc in 'main' or 'second' Google Drive from plain text, optionally inside a folder."""
     try:
-        service = get_drive_service()
+        service = get_drive_service(account)
         metadata = {"name": title, "mimeType": "application/vnd.google-apps.document"}
         if folder_name:
             folder = find_drive_item(service, folder_name, only_folder=True)
             if not folder:
-                return f"Folder '{folder_name}' not found in Google Drive."
+                return f"Folder '{folder_name}' not found in {account} Google Drive."
             metadata["parents"] = [folder["id"]]
         media = MediaIoBaseUpload(io.BytesIO(content_text.encode("utf-8")), mimetype="text/plain", resumable=True)
         doc = service.files().create(body=metadata, media_body=media, fields="id, name, webViewLink").execute()
-        return f"Created Google Doc '{doc['name']}'! Open it here: {doc.get('webViewLink')}"
+        return f"Created Google Doc '{doc['name']}' in {account} Drive! Open it here: {doc.get('webViewLink')}"
     except Exception as e:
         return f"Create Google Doc error: {e}"
 
-def list_google_drive_files(search_name: str = "") -> str:
-    """List recent files and folders in Google Drive, optionally filtering by name."""
+def list_google_drive_files(search_name: str = "", account: str = "main") -> str:
+    """List recent files and folders in 'main' or 'second' Google Drive, optionally filtering by name."""
     try:
-        service = get_drive_service()
+        service = get_drive_service(account)
         safe = search_name.replace("'", "\\'")
         query = f"name contains '{safe}' and trashed = false" if search_name else "trashed = false"
         files = service.files().list(q=query, pageSize=15, fields="files(id, name, mimeType, webViewLink)").execute().get("files", [])
         if not files:
-            return "No matching files or folders found in Google Drive."
+            return f"No matching files or folders found in {account} Google Drive."
         return "\n".join(
             f"- [{'Folder' if f.get('mimeType') == 'application/vnd.google-apps.folder' else 'File'}] {f['name']} ({f.get('webViewLink', '')})"
             for f in files
@@ -459,58 +465,58 @@ def list_google_drive_files(search_name: str = "") -> str:
     except Exception as e:
         return f"Google Drive list error: {e}"
 
-def create_drive_folder(folder_name: str, parent_folder_name: str = "") -> str:
-    """Create a new folder in Google Drive, optionally inside an existing parent folder."""
+def create_drive_folder(folder_name: str, parent_folder_name: str = "", account: str = "main") -> str:
+    """Create a new folder in 'main' or 'second' Google Drive."""
     try:
-        service = get_drive_service()
+        service = get_drive_service(account)
         metadata = {"name": folder_name, "mimeType": "application/vnd.google-apps.folder"}
         if parent_folder_name:
             parent = find_drive_item(service, parent_folder_name, only_folder=True)
             if not parent:
-                return f"Parent folder '{parent_folder_name}' not found in Google Drive."
+                return f"Parent folder '{parent_folder_name}' not found."
             metadata["parents"] = [parent["id"]]
         folder = service.files().create(body=metadata, fields="id, name, webViewLink").execute()
-        return f"Created folder '{folder['name']}'! Link: {folder.get('webViewLink')}"
+        return f"Created folder '{folder['name']}' in {account} Drive! Link: {folder.get('webViewLink')}"
     except Exception as e:
         return f"Create folder error: {e}"
 
-def rename_drive_item(old_name: str, new_name: str) -> str:
-    """Rename an existing file or folder in Google Drive."""
+def rename_drive_item(old_name: str, new_name: str, account: str = "main") -> str:
+    """Rename an existing file or folder in 'main' or 'second' Google Drive."""
     try:
-        service = get_drive_service()
+        service = get_drive_service(account)
         item = find_drive_item(service, old_name)
         if not item:
-            return f"Could not find '{old_name}' in Google Drive."
+            return f"Could not find '{old_name}' in {account} Google Drive."
         updated = service.files().update(fileId=item["id"], body={"name": new_name}, fields="id, name, webViewLink").execute()
         return f"Renamed '{item['name']}' to '{updated['name']}'! Link: {updated.get('webViewLink')}"
     except Exception as e:
         return f"Rename error: {e}"
 
-def move_drive_item(item_name: str, target_folder_name: str) -> str:
-    """Move a file or folder into another folder in Google Drive."""
+def move_drive_item(item_name: str, target_folder_name: str, account: str = "main") -> str:
+    """Move a file or folder into another folder in 'main' or 'second' Google Drive."""
     try:
-        service = get_drive_service()
+        service = get_drive_service(account)
         item = find_drive_item(service, item_name)
         if not item:
-            return f"Could not find '{item_name}' in Google Drive."
+            return f"Could not find '{item_name}' in {account} Google Drive."
         folder = find_drive_item(service, target_folder_name, only_folder=True)
         if not folder:
-            return f"Could not find folder '{target_folder_name}' in Google Drive."
+            return f"Could not find folder '{target_folder_name}' in {account} Google Drive."
         prev_parents = ",".join(item.get("parents", []))
         service.files().update(fileId=item["id"], addParents=folder["id"], removeParents=prev_parents, fields="id, name").execute()
-        return f"Moved '{item['name']}' into folder '{folder['name']}'!"
+        return f"Moved '{item['name']}' into folder '{folder['name']}' in {account} Drive!"
     except Exception as e:
         return f"Move error: {e}"
 
-def delete_drive_item(item_name: str) -> str:
-    """Move an unwanted file or folder in Google Drive to Trash."""
+def delete_drive_item(item_name: str, account: str = "main") -> str:
+    """Move an unwanted file or folder in 'main' or 'second' Google Drive to Trash."""
     try:
-        service = get_drive_service()
+        service = get_drive_service(account)
         item = find_drive_item(service, item_name)
         if not item:
-            return f"Could not find '{item_name}' in Google Drive."
+            return f"Could not find '{item_name}' in {account} Google Drive."
         service.files().update(fileId=item["id"], body={"trashed": True}).execute()
-        return f"Moved '{item['name']}' to Google Drive Trash."
+        return f"Moved '{item['name']}' to {account} Google Drive Trash."
     except Exception as e:
         return f"Delete error: {e}"
 
@@ -619,13 +625,9 @@ if IS_WINDOWS:
                                 el.setAttribute('data-ai-id', i);
                                 const opts = el.tagName === 'SELECT' ? Array.from(el.options).map(o => o.text) : [];
                                 return {
-                                    id: i,
-                                    tag: el.tagName,
-                                    type: el.type || '',
-                                    name: el.name || el.id || '',
-                                    placeholder: el.placeholder || '',
-                                    text: (el.innerText || el.value || '').trim().slice(0, 60),
-                                    options: opts
+                                    id: i, tag: el.tagName, type: el.type || '',
+                                    name: el.name || el.id || '', placeholder: el.placeholder || '',
+                                    text: (el.innerText || el.value || '').trim().slice(0, 60), options: opts
                                 };
                             });
                         }""")
@@ -750,8 +752,8 @@ agent = create_agent(
         "Whenever the user asks you to remember something or shares an enduring personal/project detail, call save_memory. "
         "If they ask you to forget something, call forget_memory. "
         "Whenever the user asks about uploaded files, always call read_uploaded_documents first. "
-        "Use create_google_sheet (with merge_ranges, bold_rows, add_borders=True) to create formatted Google Sheets, "
-        "use format_google_sheet to add borders and merges to existing Google Sheets, and use create_google_doc and Drive tools for Drive. "
+        "All Google Drive tools support account='main' (default) and account='second' (the user's second Google account). "
+        "Use create_google_sheet, format_google_sheet, create_google_doc, and Drive tools for Drive. "
         "On Windows, use run_browser_task to autonomously open websites, fill forms, click buttons, and extract data, "
         "and use Desktop/mouse tools when asked to open apps or click on screen. "
         "Never claim you created, uploaded, opened, or clicked anything unless a tool actually returned a real result."
