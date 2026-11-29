@@ -46,7 +46,7 @@ if IS_WINDOWS:
     except Exception:
         sync_playwright = None
 
-st.set_page_config(page_title="My Gemini AI Agent", page_icon="✨")
+st.set_page_config(page_title="Deba", page_icon="✨")
 
 def get_secret(key: str, default: str = "") -> str:
     try:
@@ -56,7 +56,7 @@ def get_secret(key: str, default: str = "") -> str:
 
 app_password = get_secret("APP_PASSWORD")
 if app_password and not st.session_state.get("authenticated", False):
-    st.title("🔒 My Gemini AI Agent")
+    st.title("🔒 Deba")
     pwd = st.text_input("Enter password to access your AI Agent:", type="password")
     if st.button("Login"):
         if hmac.compare_digest(pwd, app_password):
@@ -66,7 +66,7 @@ if app_password and not st.session_state.get("authenticated", False):
             st.error("Incorrect password. Please try again.")
     st.stop()
 
-st.title("My Gemini AI Agent")
+st.title("Deba")
 
 api_key = get_secret("GOOGLE_API_KEY")
 if not api_key:
