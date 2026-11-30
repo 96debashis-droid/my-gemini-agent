@@ -14,7 +14,7 @@ import urllib.parse
 import xml.etree.ElementTree as ET
 import ezdxf
 import openpyxl
-from openpyxl.styles import Alignment, Border, Font, Side
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 import requests
 import speech_recognition as sr
 import streamlit as st
@@ -46,7 +46,7 @@ if IS_WINDOWS:
     except Exception:
         sync_playwright = None
 
-st.set_page_config(page_title="DEBA'AI AGENT", page_icon="✨")
+st.set_page_config(page_title="DEBA'S AI AGENT", page_icon="✨")
 
 st.markdown(
     """
@@ -64,6 +64,27 @@ st.markdown(
     section[data-testid="stSidebar"] .stMarkdown p,
     section[data-testid="stSidebar"] summary span {
         color: #f8fafc !important;
+    }
+    div[data-testid="stChatMessage"] {
+        background: rgba(30, 41, 59, 0.9) !important;
+        border: 1px solid rgba(148, 163, 184, 0.25);
+        border-radius: 12px;
+        padding: 12px 16px;
+    }
+    div[data-testid="stChatMessage"] * {
+        color: #f8fafc !important;
+    }
+    div[data-testid="stChatMessage"] a {
+        color: #60a5fa !important;
+    }
+    div[data-testid="stChatMessage"] code {
+        background: #0f172a !important;
+        color: #38bdf8 !important;
+    }
+    div[data-testid="stChatInput"] textarea,
+    div[data-testid="stChatInput"] input {
+        color: #0f172a !important;
+        caret-color: #0f172a !important;
     }
     .agent-header {
         background: linear-gradient(90deg, #2563eb, #7c3aed);
@@ -111,6 +132,15 @@ if not api_key:
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DESKTOP_DIR = os.path.join(os.path.expanduser("~"), "Desktop")
+if not os.path.exists(DESKTOP_DIR):
+    for _cand in [
+        os.path.join(os.path.expanduser("~"), "OneDrive", "Desktop"),
+        os.path.join(os.environ.get("OneDrive", ""), "Desktop"),
+    ]:
+        if _cand and os.path.exists(_cand):
+            DESKTOP_DIR = _cand
+            break
+
 TOKEN_PATH = os.path.join(BASE_DIR, "token.json")
 CRED_PATH = os.path.join(BASE_DIR, "credentials.json")
 if not os.path.exists(CRED_PATH) and os.path.exists(CRED_PATH + ".json"):
@@ -152,6 +182,15 @@ def get_gmail_service(account: str = "main"):
     return build("gmail", "v1", credentials=get_google_creds(account))
 
 def find_drive_item(service, name: str, only_folder: bool = False):
+    safe = name.replace("'", "\\'")
+    folder_filter = " and mimeType = 'application/vnd.google-apps.folder'" if only_folder else ""
+    for op in ("=", "contains"):
+        q = f"name {op} '{safe}' and trashed = false{folder_filter}"
+        res = service.files().list(q=q, pageSize=5, fields="files(id, name, mimeType, parents, webViewLink)").execute()
+        files = res.get("files", [])
+        if files:
+            return files[0]
+    return None
     safe = name.replace("'", "\\'")
     folder_filter = " and mimeType = 'application/vnd.google-apps.folder'" if only_folder else ""
     for op in ("=", "contains"):
@@ -571,6 +610,46 @@ def create_google_doc(title: str, content_text: str, folder_name: str = "", acco
         return f"Created Google Doc '{doc['name']}' in {account} Drive! Open it here: {doc.get('webViewLink')}"
     except Exception as e:
         return f"Create Google Doc error: {e}"
+def read_google_drive_file(file_name: str, account: str = "main") -> str:
+    """Read the contents of an existing Google Sheet, Google Doc, PDF, Word, or Excel file in Google Drive."""
+    try:
+        service = get_drive_service(account)
+        item = find_drive_item(service, file_name)
+        if not item:
+            return f"Could not find '{file_name}' in {account} Google Drive."
+        mime = item.get("mimeType", "")
+        if mime == "application/vnd.google-apps.spreadsheet":
+            raw = service.files().export_media(
+                fileId=item["id"],
+                mimeType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            ).execute()
+            return extract_text(item["name"] + ".xlsx", raw)[:40000]
+        elif mime == "application/vnd.google-apps.document":
+            raw = service.files().export_media(fileId=item["id"], mimeType="text/plain").execute()
+            return raw.decode("utf-8", errors="ignore")[:40000]
+        else:
+            raw = service.files().get_media(fileId=item["id"]).execute()
+            return extract_text(item["name"], raw)[:40000]
+    except Exception as e:
+        return f"Read Drive file error: {e}"
+
+def update_google_doc(doc_name: str, text_to_add: str, mode: str = "append", account: str = "main") -> str:
+    """Update an existing Google Doc in Drive by appending new text (mode='append') or replacing its text (mode='replace')."""
+    try:
+        service = get_drive_service(account)
+        item = find_drive_item(service, doc_name)
+        if not item:
+            return f"Could not find Google Doc '{doc_name}' in {account} Drive."
+        if mode == "append":
+            existing = service.files().export_media(fileId=item["id"], mimeType="text/plain").execute().decode("utf-8", errors="ignore")
+            final_text = existing.rstrip() + "\n\n" + text_to_add
+        else:
+            final_text = text_to_add
+        media = MediaIoBaseUpload(io.BytesIO(final_text.encode("utf-8")), mimetype="text/plain", resumable=True)
+        updated = service.files().update(fileId=item["id"], media_body=media, fields="id, name, webViewLink").execute()
+        return f"Updated Google Doc '{updated['name']}'! Open it here: {updated.get('webViewLink')}"
+    except Exception as e:
+        return f"Update Google Doc error: {e}"
 
 def list_google_drive_files(search_name: str = "", account: str = "main") -> str:
     """List recent files and folders in 'main' or 'second' Google Drive."""
@@ -658,6 +737,8 @@ tools = [
     create_google_sheet,
     format_google_sheet,
     create_google_doc,
+    read_google_drive_file,
+    update_google_doc,
     list_google_drive_files,
     create_drive_folder,
     rename_drive_item,
@@ -666,33 +747,52 @@ tools = [
 ]
 
 if IS_WINDOWS:
-    def open_windows_app(app_name: str) -> str:
-        """Open a Windows app or window such as notepad, calculator, paint, explorer, my computer, this pc, chrome, edge, word, excel, or cmd."""
+    def open_any_app_or_file(name_or_path: str) -> str:
+        """Open ANY installed Windows application (Word, Excel, AutoCAD, Google Earth, QGIS, Chrome, etc.) or any file/folder path."""
         if not desktop_enabled:
             return "Desktop control is turned off in the sidebar."
-        apps = {
-            "notepad": "notepad.exe",
-            "calculator": "calc.exe",
-            "calc": "calc.exe",
-            "paint": "mspaint.exe",
-            "explorer": "explorer.exe",
-            "file explorer": "explorer.exe",
-            "my computer": "explorer.exe",
-            "this pc": "explorer.exe",
-            "cmd": "cmd.exe",
-            "chrome": "chrome",
-            "edge": "msedge",
-            "word": "winword",
-            "excel": "excel",
+        if os.path.exists(name_or_path):
+            os.startfile(name_or_path)
+            return f"Opened '{name_or_path}'."
+        aliases = {
+            "word": "winword", "excel": "excel", "powerpoint": "powerpnt",
+            "autocad": "acad", "google earth": "google earth", "notepad": "notepad",
+            "calculator": "calc", "calc": "calc", "paint": "mspaint",
+            "explorer": "explorer", "file explorer": "explorer",
+            "my computer": "explorer", "this pc": "explorer",
+            "chrome": "chrome", "edge": "msedge", "cmd": "cmd",
         }
-        cmd = apps.get(app_name.strip().lower())
-        if not cmd:
-            return f"App '{app_name}' is not in the quick-launch list: {', '.join(apps.keys())}."
+        target = aliases.get(name_or_path.strip().lower(), name_or_path.strip().lower())
+        start_dirs = [
+            os.path.join(os.environ.get("ProgramData", r"C:\ProgramData"), r"Microsoft\Windows\Start Menu\Programs"),
+            os.path.join(os.environ.get("APPDATA", ""), r"Microsoft\Windows\Start Menu\Programs"),
+        ]
+        for sdir in start_dirs:
+            if os.path.exists(sdir):
+                for root, _, files in os.walk(sdir):
+                    for f in files:
+                        if f.lower().endswith(".lnk") and target in f.lower():
+                            os.startfile(os.path.join(root, f))
+                            return f"Launched '{f[:-4]}' from Start Menu."
         try:
-            subprocess.Popen(["cmd", "/c", "start", "", cmd], shell=False)
-            return f"Opened {app_name} on your Windows desktop."
+            subprocess.Popen(["cmd", "/c", "start", "", target], shell=False)
+            return f"Launched '{name_or_path}'."
         except Exception as e:
-            return f"Could not open {app_name}: {e}"
+            return f"Could not open '{name_or_path}': {e}"
+
+    def run_powershell(command: str) -> str:
+        """Run a Windows PowerShell command to search folders, manage files across any drive, or automate Windows tasks."""
+        if not desktop_enabled:
+            return "Desktop control is turned off in the sidebar."
+        try:
+            res = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", command],
+                capture_output=True, text=True, timeout=30,
+            )
+            out = (res.stdout or "") + (res.stderr or "")
+            return out.strip()[:4000] or "Command completed."
+        except Exception as e:
+            return f"PowerShell error: {e}"
 
     def open_website(url: str) -> str:
         """Open a website URL in the default Windows web browser."""
@@ -728,7 +828,68 @@ if IS_WINDOWS:
         os.makedirs(path, exist_ok=True)
         return f"Created folder on Desktop: {path}"
 
-    tools.extend([open_windows_app, open_website, list_desktop_files, open_desktop_item, create_desktop_folder])
+    def edit_desktop_excel(
+        filename: str,
+        target: str,
+        fill_color: str = "",
+        bold: bool = False,
+        add_border: bool = False,
+    ) -> str:
+        """Edit a local Excel (.xlsx) file on Desktop: highlight a column (e.g. 'C'), row (e.g. '5'), or range (e.g. 'C1:C20') with green/yellow/red/blue/orange, or apply bold/borders."""
+        if not desktop_enabled:
+            return "Desktop control is turned off in the sidebar."
+        colors = {
+            "green": "90EE90", "yellow": "FFFF00", "red": "FF9999",
+            "blue": "ADD8E6", "orange": "FFD580", "gray": "D3D3D3",
+        }
+        matched = next((f for f in os.listdir(DESKTOP_DIR) if filename.lower() in f.lower() and f.lower().endswith(".xlsx")), None)
+        if not matched:
+            return f"Could not find Excel file '{filename}' on your Desktop."
+        path = os.path.join(DESKTOP_DIR, matched)
+        try:
+            wb = openpyxl.load_workbook(path)
+            ws = wb.active
+            fill = PatternFill(start_color=colors.get(fill_color.lower(), "90EE90"), end_color=colors.get(fill_color.lower(), "90EE90"), fill_type="solid") if fill_color else None
+            thin = Side(border_style="thin", color="000000")
+            border = Border(left=thin, right=thin, top=thin, bottom=thin)
+
+            t = target.strip().upper()
+            cells = []
+            if len(t) <= 2 and t.isalpha():
+                cells = [ws[f"{t}{r}"] for r in range(1, ws.max_row + 1)]
+            elif t.isdigit():
+                cells = [ws.cell(row=int(t), column=c) for c in range(1, ws.max_column + 1)]
+            elif ":" in t:
+                for row in ws[t]:
+                    cells.extend(row)
+            else:
+                cells = [ws[t]]
+
+            for cell in cells:
+                if fill:
+                    cell.fill = fill
+                if bold:
+                    cell.font = Font(bold=True)
+                if add_border:
+                    cell.border = border
+
+            wb.save(path)
+            os.startfile(path)
+            return f"Updated '{matched}' ({target}) and reopened it in Excel."
+        except PermissionError:
+            return f"'{matched}' is currently open in Excel so Windows locked it. Close Excel first, then ask me again and I will apply the change and reopen it."
+        except Exception as e:
+            return f"Excel edit error: {e}"
+
+    tools.extend([
+        open_any_app_or_file,
+        run_powershell,
+        open_website,
+        list_desktop_files,
+        open_desktop_item,
+        create_desktop_folder,
+        edit_desktop_excel,
+    ])
 
     if sync_playwright is not None:
         def run_browser_task(start_url: str, goal: str) -> str:
@@ -818,6 +979,29 @@ if IS_WINDOWS:
             pyautogui.write(text, interval=0.03)
             return f"Typed '{text}' on screen."
 
+        def press_hotkey(keys: str) -> str:
+            """Press a keyboard key or shortcut like 'enter', 'ctrl+s', 'ctrl+a', 'alt+tab', or 'win+d'."""
+            if not desktop_enabled:
+                return "Desktop control is turned off in the sidebar."
+            parts = [k.strip().lower() for k in keys.split("+") if k.strip()]
+            pyautogui.hotkey(*parts)
+            return f"Pressed '{keys}'."
+
+        def see_screen(question: str = "Describe what is currently visible on the screen.") -> str:
+            """Take a live screenshot and inspect what is currently on the Windows screen."""
+            if not desktop_enabled:
+                return "Desktop control is turned off in the sidebar."
+            buf = io.BytesIO()
+            pyautogui.screenshot().save(buf, format="PNG")
+            b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
+            vision_msg = HumanMessage(
+                content=[
+                    {"type": "text", "text": question},
+                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
+                ]
+            )
+            return model.invoke([vision_msg]).text.strip()
+
         def find_and_click_on_screen(target_description: str, clicks: int = 1) -> str:
             """Look at the screen, move the virtual mouse pointer to the described item, and click it (clicks=2 for Desktop icons)."""
             if not desktop_enabled:
@@ -868,13 +1052,23 @@ if IS_WINDOWS:
             pyautogui.scroll(amount)
             return f"Scrolled screen by {amount}."
 
-        tools.extend([show_desktop, take_desktop_screenshot, type_on_screen, find_and_click_on_screen, move_mouse, click_mouse, scroll_screen])
+        tools.extend([
+            show_desktop,
+            take_desktop_screenshot,
+            type_on_screen,
+            press_hotkey,
+            see_screen,
+            find_and_click_on_screen,
+            move_mouse,
+            click_mouse,
+            scroll_screen,
+        ])
 
 agent = create_agent(
     model=model,
     tools=tools,
     system_prompt=(
-        f"You are a helpful assistant. Currently uploaded sidebar files: {loaded_names}.\n"
+        f"You are DEBA'S AI AGENT, a helpful assistant. Currently uploaded sidebar files: {loaded_names}.\n"
         f"Permanent memories about the user:\n{memory_text}\n\n"
         "Whenever the user asks you to remember something or shares an enduring personal/project detail, call save_memory. "
         "If they ask you to forget something, call forget_memory. "
@@ -882,16 +1076,15 @@ agent = create_agent(
         "All Gmail and Google Drive tools support account='main' (default) and account='second' (the user's second Google account). "
         "Use read_emails, create_email_draft, send_email, and trash_email for Gmail management. "
         "Use create_google_sheet, format_google_sheet, create_google_doc, and Drive tools for Drive. "
-        "On Windows, use run_browser_task to autonomously open websites, fill forms, click buttons, and extract data, "
-        "and use Desktop/mouse tools when asked to open apps or click on screen. "
-        "Never claim you created, uploaded, sent, opened, or clicked anything unless a tool actually returned a real result."
+        "On Windows, use open_any_app_or_file to launch any app (Word, Excel, AutoCAD, Google Earth, etc.), "
+        "use run_powershell for file/system tasks, edit_desktop_excel for Desktop Excel files, "
+        "run_browser_task for automated web browsing, and Desktop/mouse/see_screen tools to interact with any open app. "
+        "CRITICAL RULE: Never claim you created, edited, highlighted, sent, opened, or clicked anything unless a tool actually returned a real success result."
     ),
 )
 
 if "messages" not in st.session_state:
     st.session_state.messages = []
-if "last_audio_id" not in st.session_state:
-    st.session_state.last_audio_id = None
 
 for msg in st.session_state.messages:
     with st.chat_message(msg["role"]):
