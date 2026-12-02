@@ -149,6 +149,14 @@ if not os.path.exists(CRED_PATH) and os.path.exists(CRED_PATH + ".json"):
 SCOPES = [
     "https://www.googleapis.com/auth/drive",
     "https://www.googleapis.com/auth/gmail.modify",
+    "https://www.googleapis.com/auth/drive",
+    "https://www.googleapis.com/auth/gmail.modify",
+    "https://www.googleapis.com/auth/calendar",
+    "https://www.googleapis.com/auth/drive",
+    "https://www.googleapis.com/auth/gmail.modify",
+    "https://www.googleapis.com/auth/calendar",
+    "https://www.googleapis.com/auth/forms.body",
+    "https://www.googleapis.com/auth/forms.responses.readonly",
 ]
 
 def get_google_creds(account: str = "main"):
@@ -180,6 +188,10 @@ def get_drive_service(account: str = "main"):
 
 def get_gmail_service(account: str = "main"):
     return build("gmail", "v1", credentials=get_google_creds(account))
+def get_calendar_service(account: str = "main"):
+    return build("calendar", "v3", credentials=get_google_creds(account))
+def get_forms_service(account: str = "main"):
+    return build("forms", "v1", credentials=get_google_creds(account))
 
 def find_drive_item(service, name: str, only_folder: bool = False):
     safe = name.replace("'", "\\'")
@@ -314,6 +326,8 @@ def extract_text(name: str, raw_bytes: bytes) -> str:
         version = raw_bytes[:6].decode("ascii", errors="ignore")
         strings = [s.decode("ascii", errors="ignore") for s in re.findall(rb"[ -~]{4,}", raw_bytes)]
         return f"DWG Header Version: {version}\nReadable text strings:\n" + "\n".join(strings[:200])
+    elif lower.endswith((".jpg", ".jpeg", ".png")):
+        return f"[Image file uploaded: {name}. Call inspect_uploaded_image to view and read it.]"
     else:
         return raw_bytes.decode("utf-8", errors="ignore")
 
@@ -335,8 +349,8 @@ saved_memories = load_memories()
 with st.sidebar:
     st.header("📂 Upload Documents")
     uploaded_files = st.file_uploader(
-        "Choose PDF, Word, Excel, KML, DWG/DXF, Text, or CSV files",
-        type=["pdf", "docx", "xlsx", "kml", "dwg", "dxf", "txt", "csv"],
+        "Choose PDF, Word, Excel, KML, DWG/DXF, Image, Text, or CSV files",
+        type=["pdf", "docx", "xlsx", "kml", "dwg", "dxf", "txt", "csv", "jpg", "jpeg", "png"],
         accept_multiple_files=True,
     )
     if uploaded_files:
@@ -402,6 +416,47 @@ def forget_memory(keyword: str) -> str:
         return f"Removed {len(memories) - len(updated)} memory item(s) matching '{keyword}'."
     except Exception as e:
         return f"Could not update memory: {e}"
+def prepare_call_list_from_excel(excel_filename: str) -> str:
+    """Read an uploaded Excel (.xlsx) file (Columns: Name, Phone, Message) and create free clickable Call, SMS, and WhatsApp links for each person using your real number."""
+    matched = next((n for n in current_raw_files if excel_filename.lower() in n.lower() and n.lower().endswith(".xlsx")), None)
+    if not matched:
+        return f"Uploaded Excel file '{excel_filename}' not found in sidebar."
+    try:
+        wb = openpyxl.load_workbook(io.BytesIO(current_raw_files[matched]), data_only=True)
+        ws = wb.active
+        lines = []
+        for idx, row in enumerate(ws.iter_rows(values_only=True), start=1):
+            if idx == 1 or not row or len(row) < 2:
+                continue
+            name = str(row[0] or f"Contact {idx-1}").strip()
+            phone = re.sub(r"[^\d+]", "", str(row[1] or ""))
+            msg = str(row[2] or "").strip() if len(row) > 2 else ""
+            if not phone:
+                continue
+            if not phone.startswith("+"):
+                phone = "+91" + phone[-10:]
+            wa_num = phone.lstrip("+")
+            encoded = urllib.parse.quote(f"Hello {name}, {msg}" if msg else f"Hello {name}")
+            lines.append(
+                f"**{idx-1}. {name}** ({phone})  \n"
+                f"Say: _{msg or 'No script'}_  \n"
+                f"[📞 Call](tel:{phone}) | [💬 SMS](sms:{phone}?body={encoded}) | [🟢 WhatsApp](https://wa.me/{wa_num}?text={encoded})"
+            )
+        return "\n\n".join(lines) if lines else "No contacts found. Use Row 1 as headers and Columns A, B, C as Name, Phone, Message."
+    except Exception as e:
+        return f"Excel read error: {e}"
+def make_phone_call(phone_number: str, contact_name: str = "") -> str:
+    """Create a clickable link to start a phone call to the given phone number (include country code like +91)."""
+    clean = re.sub(r"[^\d+]", "", phone_number)
+    label = f"{contact_name} ({clean})" if contact_name else clean
+    return f"Tap to call: [📞 Call {label}](tel:{clean})"
+
+def send_sms(phone_number: str, message: str, contact_name: str = "") -> str:
+    """Create a clickable link to send an SMS text message with the body pre-filled."""
+    clean = re.sub(r"[^\d+]", "", phone_number)
+    encoded_msg = urllib.parse.quote(message)
+    label = f"{contact_name} ({clean})" if contact_name else clean
+    return f"Tap to send SMS: [💬 Send SMS to {label}](sms:{clean}?body={encoded_msg})"
 
 def get_weather(city: str) -> str:
     """Get real live weather for a given city."""
@@ -453,6 +508,248 @@ def read_emails(query: str = "in:inbox", max_results: int = 5, account: str = "m
         return "\n---\n".join(out)
     except Exception as e:
         return f"Gmail read error: {e}"
+def inspect_uploaded_image(image_name: str = "", question: str = "Describe this site photo or image in detail and extract all visible text, numbers, or tables.") -> str:
+    """View and analyze an uploaded image/photo (.jpg, .jpeg, .png) from the sidebar, or read text/numbers from a scanned bill or note."""
+    img_names = [n for n in current_raw_files if n.lower().endswith((".jpg", ".jpeg", ".png"))]
+    if not img_names:
+        return "No image files have been uploaded in the sidebar yet."
+    target = next((n for n in img_names if image_name.lower() in n.lower()), img_names[0]) if image_name else img_names[0]
+    ext = "png" if target.lower().endswith(".png") else "jpeg"
+    b64 = base64.b64encode(current_raw_files[target]).decode("utf-8")
+    msg = HumanMessage(
+        content=[
+            {"type": "text", "text": f"Image filename: {target}\nQuestion: {question}"},
+            {"type": "image_url", "image_url": {"url": f"data:image/{ext};base64,{b64}"}},
+        ]
+    )
+    return model.invoke([msg]).text.strip()
+_edited_image_result = None
+
+def edit_uploaded_image(
+    image_name: str = "",
+    rotate_degrees: int = 0,
+    brightness: float = 1.0,
+    grayscale: bool = False,
+    max_width: int = 0,
+    stamp_text: str = "",
+) -> str:
+    """Edit an uploaded image (.jpg/.png): rotate, adjust brightness (e.g. 1.3), make black-and-white (grayscale=True), resize (max_width), or add a text stamp at the bottom."""
+    global _edited_image_result
+    from PIL import Image, ImageDraw, ImageEnhance, ImageFont
+
+    img_names = [n for n in current_raw_files if n.lower().endswith((".jpg", ".jpeg", ".png"))]
+    if not img_names:
+        return "No image files have been uploaded in the sidebar yet."
+    target = next((n for n in img_names if image_name.lower() in n.lower()), img_names[0]) if image_name else img_names[0]
+
+    try:
+        img = Image.open(io.BytesIO(current_raw_files[target])).convert("RGB")
+        if rotate_degrees:
+            img = img.rotate(-rotate_degrees, expand=True)
+        if brightness != 1.0:
+            img = ImageEnhance.Brightness(img).enhance(brightness)
+        if grayscale:
+            img = img.convert("L").convert("RGB")
+        if max_width and max_width > 0 and img.width > max_width:
+            new_h = int(img.height * (max_width / img.width))
+            img = img.resize((max_width, new_h))
+        if stamp_text:
+            draw = ImageDraw.Draw(img)
+            font = ImageFont.load_default()
+            pad = 12
+            box_h = 34
+            draw.rectangle([(0, img.height - box_h), (img.width, img.height)], fill=(0, 0, 0))
+            draw.text((pad, img.height - box_h + 10), stamp_text, fill=(255, 255, 255), font=font)
+
+        out = io.BytesIO()
+        img.save(out, format="PNG")
+        out_name = f"edited_{os.path.splitext(target)[0]}.png"
+        _edited_image_result = (out_name, out.getvalue())
+        return f"Edited '{target}' and prepared '{out_name}' for preview and download below."
+    except Exception as e:
+        return f"Image edit error: {e}"
+_download_file_result = None
+
+def create_downloadable_excel(
+    filename: str,
+    rows_csv: str,
+    merge_ranges: str = "",
+    bold_rows: str = "1,2,3,4,5",
+    add_borders: bool = True,
+) -> str:
+    """Create a formatted Excel (.xlsx) file with borders, merged cells, and bold headers for the user to download in chat."""
+    global _download_file_result
+    try:
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        for row in csv.reader(io.StringIO(rows_csv)):
+            parsed = []
+            for val in row:
+                v = val.strip()
+                if v.startswith("="):
+                    parsed.append(v)
+                else:
+                    try:
+                        parsed.append(int(v) if v.isdigit() else float(v))
+                    except Exception:
+                        parsed.append(val)
+            ws.append(parsed)
+
+        style_worksheet(ws, merge_ranges=merge_ranges, bold_rows=bold_rows, add_borders=add_borders)
+        buf = io.BytesIO()
+        wb.save(buf)
+        out_name = filename if filename.lower().endswith(".xlsx") else f"{filename}.xlsx"
+        _download_file_result = (
+            out_name,
+            buf.getvalue(),
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        return f"Created '{out_name}'. Use the Download button below to save it."
+    except Exception as e:
+        return f"Downloadable Excel error: {e}"
+
+def create_downloadable_word(filename: str, title: str, content_text: str) -> str:
+    """Create a Word (.docx) document for the user to download directly in chat."""
+    global _download_file_result
+    try:
+        doc = Document()
+        if title:
+            doc.add_heading(title, level=1)
+        for line in content_text.splitlines():
+            doc.add_paragraph(line)
+        buf = io.BytesIO()
+        doc.save(buf)
+        out_name = filename if filename.lower().endswith(".docx") else f"{filename}.docx"
+        _download_file_result = (
+            out_name,
+            buf.getvalue(),
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        )
+        return f"Created '{out_name}'. Use the Download button below to save it."
+    except Exception as e:
+        return f"Downloadable Word error: {e}"
+
+def create_downloadable_pdf(filename: str, title: str, content_text: str) -> str:
+    """Create a PDF (.pdf) report or document for the user to download directly in chat."""
+    global _download_file_result
+    try:
+        from fpdf import FPDF
+        pdf = FPDF()
+        pdf.add_page()
+        pdf.set_auto_page_break(auto=True, margin=15)
+        if title:
+            pdf.set_font("Helvetica", "B", 15)
+            safe_title = title.encode("latin-1", "replace").decode("latin-1")
+            pdf.multi_cell(0, 10, safe_title)
+            pdf.ln(3)
+        pdf.set_font("Helvetica", size=11)
+        safe_body = content_text.replace("₹", "Rs. ").encode("latin-1", "replace").decode("latin-1")
+        pdf.multi_cell(0, 7, safe_body)
+        out_name = filename if filename.lower().endswith(".pdf") else f"{filename}.pdf"
+        _download_file_result = (out_name, bytes(pdf.output()), "application/pdf")
+        return f"Created '{out_name}'. Use the Download button below to save it."
+    except Exception as e:
+        return f"Downloadable PDF error: {e}"
+def list_arduino_ports() -> str:
+    """List connected USB COM ports and Arduino boards on Windows."""
+    if not IS_WINDOWS:
+        return "USB port detection only works when running locally on Windows."
+    try:
+        import shutil
+        cli = shutil.which("arduino-cli")
+        if cli:
+            res = subprocess.run([cli, "board", "list"], capture_output=True, text=True, timeout=15)
+            return res.stdout.strip() or "No boards found."
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", "[System.IO.Ports.SerialPort]::getportnames()"],
+            capture_output=True, text=True, timeout=10,
+        )
+        ports = res.stdout.strip()
+        return f"Connected COM ports:\n{ports}" if ports else "No USB COM ports detected."
+    except Exception as e:
+        return f"Port check error: {e}"
+
+def create_arduino_sketch(
+    project_name: str,
+    ino_code: str,
+    upload_to_board: bool = False,
+    com_port: str = "",
+    board_fqbn: str = "arduino:avr:uno",
+) -> str:
+    """Create an Arduino (.ino) sketch file for download in chat (and save to Desktop on Windows). If upload_to_board=True on Windows, compile and upload it to a USB-connected Arduino."""
+    global _download_file_result
+    import shutil
+
+    clean_name = re.sub(r"[^a-zA-Z0-9_]", "_", project_name).strip("_") or "arduino_project"
+    out_name = f"{clean_name}.ino"
+    _download_file_result = (out_name, ino_code.encode("utf-8"), "text/plain")
+
+    if not IS_WINDOWS:
+        return f"Created '{out_name}'. Use the Download button below to save it."
+
+    proj_dir = os.path.join(DESKTOP_DIR, "ArduinoProjects", clean_name)
+    os.makedirs(proj_dir, exist_ok=True)
+    ino_path = os.path.join(proj_dir, out_name)
+    with open(ino_path, "w", encoding="utf-8") as f:
+        f.write(ino_code)
+
+    if not upload_to_board:
+        return f"Saved Arduino sketch to '{ino_path}' and prepared '{out_name}' for download below."
+
+    cli = shutil.which("arduino-cli")
+    if not cli:
+        return (
+            f"Saved sketch to '{ino_path}', but 'arduino-cli' is not installed for direct USB upload. "
+            "Run 'winget install ArduinoSA.CLI' in Command Prompt, or open the .ino file in Arduino IDE."
+        )
+    if not com_port:
+        return f"Saved sketch to '{ino_path}'. Please check list_arduino_ports and specify the COM port (like COM3)."
+
+    try:
+        comp = subprocess.run([cli, "compile", "--fqbn", board_fqbn, proj_dir], capture_output=True, text=True, timeout=60)
+        if comp.returncode != 0:
+            return f"Compile error:\n{comp.stderr or comp.stdout}"
+        up = subprocess.run([cli, "upload", "-p", com_port, "--fqbn", board_fqbn, proj_dir], capture_output=True, text=True, timeout=60)
+        if up.returncode != 0:
+            return f"Upload error:\n{up.stderr or up.stdout}"
+        return f"Compiled and uploaded '{out_name}' to {board_fqbn} on {com_port}!"
+    except Exception as e:
+        return f"Arduino upload error: {e}"
+def ai_edit_image(instruction: str, image_names: str = "") -> str:
+    """Use AI image editing to change clothes, replace backgrounds, or combine/insert one uploaded image into another."""
+    global _edited_image_result
+    from google import genai
+    from google.genai import types
+    from PIL import Image
+
+    img_names = [n for n in current_raw_files if n.lower().endswith((".jpg", ".jpeg", ".png"))]
+    if not img_names:
+        return "No image files have been uploaded in the sidebar yet."
+
+    selected = []
+    if image_names:
+        for req in image_names.split(","):
+            m = next((n for n in img_names if req.strip().lower() in n.lower()), None)
+            if m and m not in selected:
+                selected.append(m)
+    if not selected:
+        selected = img_names
+
+    try:
+        client = genai.Client(api_key=api_key)
+        contents = [instruction] + [Image.open(io.BytesIO(current_raw_files[n])) for n in selected]
+        resp = client.models.generate_content(
+            model="gemini-3.1-flash-image-preview",
+            contents=contents,
+            config=types.GenerateContentConfig(response_modalities=["IMAGE", "TEXT"]),
+        )
+        for part in resp.candidates[0].content.parts:
+            if getattr(part, "inline_data", None):
+                _edited_image_result = ("ai_edited_image.png", part.inline_data.data)
+                return f"AI image edit complete using {', '.join(selected)}! Preview and download below."
+        return "The model did not return an edited image."
+    except Exception as e:
+        return f"AI image edit error (note: Gemini image editing may require Paid Tier billing in Google AI Studio): {e}"
 
 def create_email_draft(to: str, subject: str, body: str, account: str = "main") -> str:
     """Create a Gmail draft in 'main' or 'second' account without sending it."""
@@ -490,6 +787,241 @@ def trash_email(message_id: str, account: str = "main") -> str:
         return f"Moved email {message_id} to Trash."
     except Exception as e:
         return f"Gmail trash error: {e}"
+def list_calendar_events(max_results: int = 10, account: str = "main") -> str:
+    """List upcoming events and reminders from Google Calendar ('main' or 'second' account)."""
+    try:
+        service = get_calendar_service(account)
+        now = datetime.utcnow().isoformat() + "Z"
+        events = (
+            service.events()
+            .list(calendarId="primary", timeMin=now, maxResults=max_results, singleEvents=True, orderBy="startTime")
+            .execute()
+            .get("items", [])
+        )
+        if not events:
+            return "No upcoming events found on your Google Calendar."
+        lines = []
+        for ev in events:
+            start = ev["start"].get("dateTime", ev["start"].get("date", ""))
+            lines.append(f"- {start}: {ev.get('summary', '(No title)')} ({ev.get('htmlLink', '')})")
+        return "\n".join(lines)
+    except Exception as e:
+        return f"Calendar list error: {e}"
+
+def create_calendar_event(
+    title: str,
+    start_datetime: str,
+    end_datetime: str = "",
+    description: str = "",
+    account: str = "main",
+) -> str:
+    """Create a Google Calendar event or deadline reminder. Use 'YYYY-MM-DDTHH:MM:SS+05:30' for timed events or 'YYYY-MM-DD' for all-day deadlines."""
+    try:
+        service = get_calendar_service(account)
+        if len(start_datetime.strip()) == 10:
+            start_obj = {"date": start_datetime.strip()}
+            end_obj = {"date": end_datetime.strip() or start_datetime.strip()}
+        else:
+            start_obj = {"dateTime": start_datetime.strip(), "timeZone": "Asia/Kolkata"}
+            end_obj = {"dateTime": end_datetime.strip() or start_datetime.strip(), "timeZone": "Asia/Kolkata"}
+        event = {"summary": title, "description": description, "start": start_obj, "end": end_obj}
+        created = service.events().insert(calendarId="primary", body=event).execute()
+        return f"Added '{created.get('summary')}' to Google Calendar! Link: {created.get('htmlLink')}"
+    except Exception as e:
+        return f"Calendar create error: {e}"
+def delete_calendar_event(event_title_or_id: str, account: str = "main") -> str:
+    """Delete a Google Calendar event by its title (partial match) or event ID."""
+    try:
+        service = get_calendar_service(account)
+        events = (
+            service.events()
+            .list(calendarId="primary", q=event_title_or_id, maxResults=5, singleEvents=True)
+            .execute()
+            .get("items", [])
+        )
+        if events:
+            ev = events[0]
+            service.events().delete(calendarId="primary", eventId=ev["id"]).execute()
+            return f"Deleted event '{ev.get('summary', ev['id'])}' from Google Calendar."
+        service.events().delete(calendarId="primary", eventId=event_title_or_id).execute()
+        return f"Deleted event '{event_title_or_id}' from Google Calendar."
+    except Exception as e:
+        return f"Calendar delete error: {e}"
+def read_google_form(form_name_or_url: str, max_responses: int = 20, account: str = "main") -> str:
+    """Read questions and submitted responses from a Google Form by its Drive name, Form URL, or Form ID."""
+    try:
+        form_id = form_name_or_url.strip()
+        m = re.search(r"/forms/d/([a-zA-Z0-9_-]+)", form_id)
+        if m:
+            form_id = m.group(1)
+        elif " " in form_id or len(form_id) < 25:
+            item = find_drive_item(get_drive_service(account), form_id)
+            if not item:
+                return f"Could not find Google Form '{form_name_or_url}' in {account} Drive."
+            form_id = item["id"]
+
+        fservice = get_forms_service(account)
+        form = fservice.forms().get(formId=form_id).execute()
+        title = form.get("info", {}).get("title", form_id)
+
+        q_map = {}
+        for item in form.get("items", []):
+            qid = item.get("questionItem", {}).get("question", {}).get("questionId")
+            if qid:
+                q_map[qid] = item.get("title", qid)
+
+        responses = fservice.forms().responses().list(formId=form_id).execute().get("responses", [])
+        if not responses:
+            return f"Form '{title}' has 0 responses yet."
+
+        out = [f"Form: {title} (Total responses: {len(responses)})"]
+        for idx, r in enumerate(responses[:max_responses], start=1):
+            lines = [f"Response #{idx} ({r.get('lastSubmittedTime', '')}):"]
+            for qid, ans in r.get("answers", {}).items():
+                vals = [a.get("value", "") for a in ans.get("textAnswers", {}).get("answers", [])]
+                lines.append(f"  - {q_map.get(qid, qid)}: {', '.join(vals)}")
+            out.append("\n".join(lines))
+        return "\n\n".join(out)[:40000]
+    except Exception as e:
+        return f"Google Forms read error: {e}"
+def create_google_form(
+    title: str,
+    questions: str,
+    description: str = "",
+    account: str = "main",
+) -> str:
+    """Create a real Google Form with the given title and questions (separated by commas or new lines), and return its Edit and Share links."""
+    try:
+        fservice = get_forms_service(account)
+        created = fservice.forms().create(body={"info": {"title": title}}).execute()
+        form_id = created["formId"]
+
+        q_list = [q.strip() for q in re.split(r"[\n,]+", questions) if q.strip()]
+        reqs = []
+        if description:
+            reqs.append({
+                "updateFormInfo": {
+                    "info": {"description": description},
+                    "updateMask": "description",
+                }
+            })
+        for idx, q_text in enumerate(q_list):
+            reqs.append({
+                "createItem": {
+                    "item": {
+                        "title": q_text,
+                        "questionItem": {
+                            "question": {
+                                "required": False,
+                                "textQuestion": {"paragraph": False},
+                            }
+                        },
+                    },
+                    "location": {"index": idx},
+                }
+            })
+
+        if reqs:
+            fservice.forms().batchUpdate(formId=form_id, body={"requests": reqs}).execute()
+
+        share_url = created.get("responderUri", f"https://docs.google.com/forms/d/{form_id}/viewform")
+        edit_url = f"https://docs.google.com/forms/d/{form_id}/edit"
+        return f"Created Google Form '{title}'!\n- Share link: {share_url}\n- Edit link: {edit_url}"
+    except Exception as e:
+        return f"Create Google Form error: {e}"
+def analyze_kml_and_maps(kml_filename: str = "", open_in: str = "none") -> str:
+    """Extract coordinates from an uploaded .kml file, calculate LineString lengths and Polygon plot areas, return Google Maps links, and optionally open in 'google maps' or 'google earth'."""
+    import math
+
+    kml_names = [n for n in current_raw_files if n.lower().endswith(".kml")]
+    raw_bytes = None
+    target = kml_filename
+    if kml_names:
+        target = next((n for n in kml_names if kml_filename.lower() in n.lower()), kml_names[0]) if kml_filename else kml_names[0]
+        raw_bytes = current_raw_files[target]
+    elif IS_WINDOWS and kml_filename and os.path.exists(kml_filename):
+        with open(kml_filename, "rb") as f:
+            raw_bytes = f.read()
+    if not raw_bytes:
+        return "No .kml file found. Upload a .kml file in the sidebar first."
+
+    def haversine(lon1, lat1, lon2, lat2):
+        r = 6371000.0
+        p1, p2 = math.radians(lat1), math.radians(lat2)
+        dp, dl = math.radians(lat2 - lat1), math.radians(lon2 - lon1)
+        a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+        return 2 * r * math.atan2(math.sqrt(a), math.sqrt(1 - a))
+
+    try:
+        root = ET.fromstring(raw_bytes)
+        out = [f"KML Analysis for: {target}"]
+        first_point = None
+
+        for pm in root.iter():
+            if not pm.tag.endswith("Placemark"):
+                continue
+            pname = "Unnamed"
+            for ch in pm:
+                if ch.tag.endswith("name") and ch.text:
+                    pname = ch.text.strip()
+
+            for geom_tag in ("Point", "LineString", "Polygon"):
+                for g in pm.iter():
+                    if not g.tag.endswith(geom_tag):
+                        continue
+                    coord_text = ""
+                    for c in g.iter():
+                        if c.tag.endswith("coordinates") and c.text:
+                            coord_text = c.text.strip()
+                            break
+                    if not coord_text:
+                        continue
+                    pts = []
+                    for token in coord_text.split():
+                        parts = token.split(",")
+                        if len(parts) >= 2:
+                            pts.append((float(parts[0]), float(parts[1])))
+                    if not pts:
+                        continue
+                    if first_point is None:
+                        first_point = pts[0]
+
+                    if geom_tag == "Point":
+                        lon, lat = pts[0]
+                        out.append(f"- [Point] {pname}: Lat {lat:.6f}, Lon {lon:.6f} — [Open in Google Maps](https://www.google.com/maps?q={lat},{lon})")
+                    elif geom_tag == "LineString":
+                        length_m = sum(haversine(pts[i][0], pts[i][1], pts[i+1][0], pts[i+1][1]) for i in range(len(pts) - 1))
+                        lon, lat = pts[0]
+                        out.append(f"- [Path/Line] {pname}: Length = {length_m:.2f} m ({length_m/1000:.3f} km) — [Start in Google Maps](https://www.google.com/maps?q={lat},{lon})")
+                    elif geom_tag == "Polygon":
+                        perim_m = sum(haversine(pts[i][0], pts[i][1], pts[(i+1) % len(pts)][0], pts[(i+1) % len(pts)][1]) for i in range(len(pts)))
+                        lat0 = sum(p[1] for p in pts) / len(pts)
+                        lon0 = sum(p[0] for p in pts) / len(pts)
+                        mx = 111412.84 * math.cos(math.radians(lat0))
+                        my = 111132.92
+                        xy = [(p[0] * mx, p[1] * my) for p in pts]
+                        area_sqm = 0.5 * abs(sum(xy[i][0] * xy[(i+1) % len(xy)][1] - xy[(i+1) % len(xy)][0] * xy[i][1] for i in range(len(xy))))
+                        area_sqft = area_sqm * 10.7639104
+                        acres = area_sqm / 4046.8564
+                        out.append(
+                            f"- [Plot/Polygon] {pname}: Area = {area_sqm:.2f} sq.m ({area_sqft:.2f} sq.ft | {acres:.4f} acres), "
+                            f"Perimeter = {perim_m:.2f} m — [Center in Google Maps](https://www.google.com/maps?q={lat0},{lon0})"
+                        )
+
+        if IS_WINDOWS and desktop_enabled:
+            if "map" in open_in.lower() and first_point:
+                webbrowser.open(f"https://www.google.com/maps?q={first_point[1]},{first_point[0]}")
+                out.append("\nOpened the location in Google Maps.")
+            elif "earth" in open_in.lower():
+                tmp_kml = os.path.join(DESKTOP_DIR, os.path.basename(target))
+                with open(tmp_kml, "wb") as f:
+                    f.write(raw_bytes)
+                os.startfile(tmp_kml)
+                out.append(f"\nOpened '{tmp_kml}' in Google Earth.")
+
+        return "\n".join(out)
+    except Exception as e:
+        return f"KML analysis error: {e}"
 
 def upload_to_google_drive(file_name_or_path: str, folder_name: str = "", account: str = "main") -> str:
     """Upload a file to Google Drive ('main' or 'second' account), optionally inside a specific folder."""
@@ -729,6 +1261,9 @@ tools = [
     get_current_time,
     web_search,
     read_uploaded_documents,
+    inspect_uploaded_image,
+    edit_uploaded_image,
+    ai_edit_image,
     read_emails,
     create_email_draft,
     send_email,
@@ -744,6 +1279,19 @@ tools = [
     rename_drive_item,
     move_drive_item,
     delete_drive_item,
+    make_phone_call,
+    send_sms,
+    create_downloadable_excel,
+    create_downloadable_word,
+    create_downloadable_pdf,
+    list_calendar_events,
+    create_calendar_event,
+    delete_calendar_event,
+    read_google_form,
+    create_google_form,
+    analyze_kml_and_maps,
+    list_arduino_ports,
+    create_arduino_sketch,
 ]
 
 if IS_WINDOWS:
@@ -827,8 +1375,66 @@ if IS_WINDOWS:
         path = os.path.join(DESKTOP_DIR, os.path.basename(folder_name))
         os.makedirs(path, exist_ok=True)
         return f"Created folder on Desktop: {path}"
+def auto_call_and_sms_from_excel(excel_filename: str, wait_before_speak: int = 8) -> str:
+        """Directly dial calls on a USB-connected Android phone via ADB (bypassing Phone Link), open SMS, or open WhatsApp from an uploaded Excel file."""
+        import shutil
+        if not desktop_enabled:
+            return "Desktop control is turned off in the sidebar."
+        matched = next((n for n in current_raw_files if excel_filename.lower() in n.lower() and n.lower().endswith(".xlsx")), None)
+        if not matched:
+            return f"Uploaded Excel file '{excel_filename}' not found in sidebar."
 
-    def edit_desktop_excel(
+        adb = r"C:\Users\DRISHAN GHOSH\AppData\Local\Microsoft\WinGet\Packages\Google.PlatformTools_Microsoft.Winget.Source_8wekyb3d8bbwe\platform-tools\adb.exe"
+        if not adb:
+            return "ADB is not installed. Run 'winget install Google.PlatformTools' in Command Prompt first."
+
+        try:
+            wb = openpyxl.load_workbook(io.BytesIO(current_raw_files[matched]), data_only=True)
+            ws = wb.active
+            log = []
+            for idx, row in enumerate(ws.iter_rows(values_only=True), start=1):
+                if idx == 1 or not row or len(row) < 2:
+                    continue
+                name = str(row[0] or "").strip()
+                phone = re.sub(r"[^\d+]", "", str(row[1] or ""))
+                msg = str(row[2] or "").strip() if len(row) > 2 else ""
+                ctype = str(row[3] or "call").strip().lower() if len(row) > 3 else "call"
+                if not phone:
+                    continue
+                if not phone.startswith("+"):
+                    phone = "+91" + phone[-10:]
+                spoken = f"Hello {name}. {msg}" if name and msg else (msg or f"Hello {name}")
+
+                if "whats" in ctype:
+                    wa_num = phone.lstrip("+")
+                    webbrowser.open(f"https://wa.me/{wa_num}?text={urllib.parse.quote(spoken)}")
+                    time.sleep(6)
+                    if pyautogui:
+                        pyautogui.press("enter")
+                    time.sleep(2)
+                    log.append(f"Row {idx}: Sent WhatsApp to {name} ({phone})")
+                elif "sms" in ctype:
+                    subprocess.run([
+                        adb, "shell", "am", "start", "-a", "android.intent.action.SENDTO",
+                        "-d", f"sms:{phone}", "--es", "sms_body", spoken
+                    ], timeout=10)
+                    time.sleep(2)
+                    subprocess.run([adb, "shell", "input", "keyevent", "22"], timeout=5)
+                    subprocess.run([adb, "shell", "input", "keyevent", "66"], timeout=5)
+                    time.sleep(2)
+                    log.append(f"Row {idx}: Sent SMS on phone to {name} ({phone})")
+                else:
+                    subprocess.run([
+                        adb, "shell", "am", "start", "-a", "android.intent.action.CALL",
+                        "-d", f"tel:{phone}"
+                    ], timeout=10)
+                    time.sleep(wait_before_speak)
+                    log.append(f"Row {idx}: Started call on phone to {name} ({phone})")
+            return "\n".join(log) if log else "No rows found in Excel."
+        except Exception as e:
+            return f"ADB auto-call error: {e}"
+
+def edit_desktop_excel(
         filename: str,
         target: str,
         fill_color: str = "",
@@ -880,18 +1486,17 @@ if IS_WINDOWS:
             return f"'{matched}' is currently open in Excel so Windows locked it. Close Excel first, then ask me again and I will apply the change and reopen it."
         except Exception as e:
             return f"Excel edit error: {e}"
-
-    tools.extend([
+tools.extend([
         open_any_app_or_file,
         run_powershell,
         open_website,
         list_desktop_files,
         open_desktop_item,
         create_desktop_folder,
-        edit_desktop_excel,
+        edit_desktop_excel,auto_call_and_sms_from_excel,
     ])
 
-    if sync_playwright is not None:
+if sync_playwright is not None:
         def run_browser_task(start_url: str, goal: str) -> str:
             """Open a visible automated browser, browse start_url, fill forms, select dropdowns, click buttons, and complete the given goal."""
             if not desktop_enabled:
@@ -955,7 +1560,7 @@ if IS_WINDOWS:
 
         tools.append(run_browser_task)
 
-    if pyautogui is not None:
+if pyautogui is not None:
         def show_desktop() -> str:
             """Minimize all windows to show the Windows Desktop."""
             if not desktop_enabled:
@@ -1110,9 +1715,23 @@ if prompt:
 
     with st.chat_message("assistant"):
         with st.spinner("Thinking..."):
-            result = agent.invoke({"messages": st.session_state.messages})
-            reply = result["messages"][-1].text
+            try:
+                result = agent.invoke({"messages": st.session_state.messages})
+                reply = result["messages"][-1].text
+            except Exception as e:
+                reply = f"Google's server is temporarily busy or hit a limit. Please wait a few seconds and try again. ({e})"
             st.write(reply)
+
+        if _edited_image_result is not None:
+            img_name, img_bytes = _edited_image_result
+            st.image(img_bytes, caption=img_name)
+            st.download_button("⬇️ Download Edited Image", data=img_bytes, file_name=img_name, mime="image/png")
+            _edited_image_result = None
+
+        if _download_file_result is not None:
+            dl_name, dl_bytes, dl_mime = _download_file_result
+            st.download_button(f"⬇️ Download {dl_name}", data=dl_bytes, file_name=dl_name, mime=dl_mime)
+            _download_file_result = None
 
         if voice_reply and reply:
             try:
