@@ -628,6 +628,83 @@ def create_downloadable_word(filename: str, title: str, content_text: str) -> st
         return f"Created '{out_name}'. Use the Download button below to save it."
     except Exception as e:
         return f"Downloadable Word error: {e}"
+def create_downloadable_word(
+    filename: str,
+    title: str,
+    content_text: str,
+    header_text: str = "",
+    footer_text: str = "",
+    table_csv: str = "",
+    signature_text: str = "",
+) -> str:
+    """Create a formatted Word (.docx) letter or report with optional header/letterhead, footer, bordered table (table_csv), and signature block."""
+    global _download_file_result
+    try:
+        from docx.enum.text import WD_ALIGN_PARAGRAPH
+        from docx.shared import Pt
+
+        doc = Document()
+        style = doc.styles["Normal"]
+        style.font.name = "Calibri"
+        style.font.size = Pt(11)
+
+        section = doc.sections[0]
+        if header_text:
+            hp = section.header.paragraphs[0]
+            hp.text = header_text
+            hp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            if hp.runs:
+                hp.runs[0].bold = True
+                hp.runs[0].font.size = Pt(12)
+
+        if footer_text:
+            fp = section.footer.paragraphs[0]
+            fp.text = footer_text
+            fp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            if fp.runs:
+                fp.runs[0].font.size = Pt(9)
+
+        if title:
+            h = doc.add_heading(title, level=1)
+            h.alignment = WD_ALIGN_PARAGRAPH.CENTER
+
+        for line in content_text.splitlines():
+            p = doc.add_paragraph(line)
+            if line.strip().lower().startswith(("subject:", "sub:", "ref:", "memo no")):
+                for run in p.runs:
+                    run.bold = True
+
+        if table_csv.strip():
+            rows = [r for r in csv.reader(io.StringIO(table_csv)) if any(c.strip() for c in r)]
+            if rows:
+                cols = max(len(r) for r in rows)
+                table = doc.add_table(rows=len(rows), cols=cols)
+                table.style = "Table Grid"
+                for r_i, r_data in enumerate(rows):
+                    for c_i in range(cols):
+                        cell = table.cell(r_i, c_i)
+                        cell.text = r_data[c_i].strip() if c_i < len(r_data) else ""
+                        if r_i == 0 and cell.paragraphs and cell.paragraphs[0].runs:
+                            cell.paragraphs[0].runs[0].bold = True
+
+        if signature_text:
+            doc.add_paragraph("")
+            sig = doc.add_paragraph(signature_text)
+            sig.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+            for run in sig.runs:
+                run.bold = True
+
+        buf = io.BytesIO()
+        doc.save(buf)
+        out_name = filename if filename.lower().endswith(".docx") else f"{filename}.docx"
+        _download_file_result = (
+            out_name,
+            buf.getvalue(),
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        )
+        return f"Created formatted Word document '{out_name}'. Use the Download button below to save it."
+    except Exception as e:
+        return f"Downloadable Word error: {e}"
 
 def create_downloadable_pdf(filename: str, title: str, content_text: str) -> str:
     """Create a PDF (.pdf) report or document for the user to download directly in chat."""
