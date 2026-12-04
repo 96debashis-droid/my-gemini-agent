@@ -1563,15 +1563,18 @@ def edit_desktop_excel(
             return f"'{matched}' is currently open in Excel so Windows locked it. Close Excel first, then ask me again and I will apply the change and reopen it."
         except Exception as e:
             return f"Excel edit error: {e}"
-tools.extend([
+if IS_WINDOWS:
+    tools.extend([
         open_any_app_or_file,
         run_powershell,
         open_website,
         list_desktop_files,
         open_desktop_item,
         create_desktop_folder,
-        edit_desktop_excel,auto_call_and_sms_from_excel,
+        auto_call_and_sms_from_excel,
+        edit_desktop_excel,
     ])
+
 
 if sync_playwright is not None:
         def run_browser_task(start_url: str, goal: str) -> str:
